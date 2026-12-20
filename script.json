@@ -1,0 +1,15 @@
+{
+  "name": "scanner",
+  "localizedNames": {"zh":"scanner","en":"scanner"},
+  "version": "1.1.0",
+  "description": "连续拍照或相册多选，四角拉正、旋转、灰度和黑白增强。导出多页 PDF，识别并校对中英文，复制单页或全文。",
+  "localizedDescriptions": {},
+  "icon": "doc.viewfinder",
+  "color": "rgba(0, 139, 147,1)",
+  "iconImage": null,
+  "entry": "index.tsx",
+  "runInApp": true,
+  "remoteResource": {"url":"https://github.com/Wangsc1/scanner","autoUpdateInterval":86400},
+  "intentInputTypes": [],
+  "contributors": []
+}
