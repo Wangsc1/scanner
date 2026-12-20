@@ -4,7 +4,7 @@ import {
   VStack, WebView, ZStack, modifiers, useEffect, useObservable, useRef, useState
 } from 'scripting'
 import { applyEdit, copyText, exportPDF, picture, preparePage, recognize } from './scan'
-import { captureDocuments, disposeCamera, type MountFinder } from './camera'
+import { captureDocuments, defaultScanMode, disposeCamera, type MountFinder } from './camera'
 import { detectStill } from './detect'
 import { closeRenderer, editorHTML, filterTitles, modes, modified, renderImages } from './editor'
 import type { Edits, Mode } from './editor'
@@ -349,7 +349,7 @@ function Scanner() {
     endComparison()
     const next = [...pages]
     let uncorrected = 0
-    async function append(image: UIImage, points?: number[][] | null, mode: Mode = 'color') {
+    async function append(image: UIImage, points?: number[][] | null, mode: Mode = source === 'camera' ? defaultScanMode : 'color') {
       const raw = preparePage(image)
       if (source === 'camera' && points === undefined) {
         try { points = await detectStill(raw.original) } catch { points = null }

@@ -1,6 +1,8 @@
 import { detector } from './detect'
 import { kernel, type Mode } from './editor'
 
+export const defaultScanMode: Mode = 'hd'
+
 export type Shot = { jpeg: Data, points: number[][] | null, mode: Mode }
 
 type Session = {
@@ -101,7 +103,7 @@ nav .round{width:50px;height:50px}nav button.on .round{color:#ffdc58}#auto.on .r
 <main><div id="frame"><video playsinline muted autoplay></video><svg id="outline" viewBox="0 0 1000 1000" preserveAspectRatio="none"><polygon id="edge"/></svg></div></main>
 <header><button id="cancel" class="round" aria-label="取消"><svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19"/></svg></button>
 <button id="done" class="round" aria-label="完成" hidden disabled><svg viewBox="0 0 24 24"><path d="M4 13l6 6L21 5"/></svg></button></header>
-<footer><section id="filters" hidden><button data-mode="color" class="on">原图</button><button data-mode="hd">智能高清</button><button data-mode="gray">灰度</button><button data-mode="ink">黑白</button></section>
+<footer><section id="filters" hidden><button data-mode="color">原图</button><button data-mode="hd">智能高清</button><button data-mode="gray">灰度</button><button data-mode="ink">黑白</button></section>
 <nav>
 <button id="torch" disabled><span class="round"><svg viewBox="0 0 24 24"><path d="M14 2 4 14h7l-1 8 10-13h-7Z"/></svg></span><span id="torchText">补光灯</span></button>
 <button id="filter"><span class="round"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="6"/><circle cx="8" cy="15" r="6"/><circle cx="16" cy="15" r="6"/></svg></span><span id="filterText">滤镜</span></button>
@@ -114,7 +116,8 @@ nav .round{width:50px;height:50px}nav button.on .round{color:#ffdc58}#auto.on .r
 'use strict';
 ${detector}
 const $=q=>document.querySelector(q),video=$('video'),edge=$('#edge'),small=document.createElement('canvas'),frame=$('#frame');
-let epoch=0,starting=false,stream,track,timer,watchdog,auto=true,lit=false,busy=false,closed=true,mode='color',pages=0;
+const defaultMode='${defaultScanMode}';
+let epoch=0,starting=false,stream,track,timer,watchdog,auto=true,lit=false,busy=false,closed=true,mode=defaultMode,pages=0;
 let anchor=null,since=0,frames=0,latched=false,absent=0,holdUntil=0;
 const bridge=window.webkit.messageHandlers;
 const paused=()=>busy||closed||document.hidden||!$('#sheet').hidden||!$('#filters').hidden||!$('#review').hidden;
@@ -220,10 +223,17 @@ async function start(){
 $('#torch').onclick=async()=>{if(!track)return;try{await track.applyConstraints({advanced:[{torch:!lit}]});lit=!lit;$('#torch').classList.toggle('on',lit);$('#torchText').textContent=lit?'补光开':'补光灯';freeze(500)}catch{$('#torch').disabled=true}};
 $('#auto').onclick=()=>{auto=!auto;$('#auto').classList.toggle('on',auto);$('#autoText').textContent=auto?'自动快门':'手动快门';reset()};
 $('#filter').onclick=()=>{reset();$('#filters').hidden=!$('#filters').hidden};
+function selectMode(value){
+ mode=value;
+ for(const el of document.querySelectorAll('[data-mode]')){
+  const selected=el.dataset.mode===mode;
+  el.classList.toggle('on',selected);
+  if(selected)$('#filterText').textContent=el.textContent;
+ }
+ $('#filter').classList.toggle('on',mode!=='color');
+}
 for(const el of document.querySelectorAll('[data-mode]'))el.onclick=()=>{
- mode=el.dataset.mode;$('#filterText').textContent=mode==='color'?'滤镜':el.textContent;$('#filter').classList.toggle('on',mode!=='color');
- for(const b of document.querySelectorAll('[data-mode]'))b.classList.toggle('on',b===el);
- $('#filters').hidden=true;freeze(350);
+ selectMode(el.dataset.mode);$('#filters').hidden=true;freeze(350);
 };
 $('#cancel').onclick=()=>{
  if(busy)return;
@@ -238,11 +248,10 @@ window.addEventListener('resize',layout);video.addEventListener('resize',layout)
 window.addEventListener('pagehide',release);document.addEventListener('visibilitychange',()=>{if(document.hidden){release();$('#shutter').disabled=true;$('#torch').disabled=true;}else if(!stream&&!closed)start()});
 window.openScanner=()=>{
  if(!closed)return;
- closed=false;pages=0;latched=false;absent=0;holdUntil=0;auto=true;mode='color';
- clearLast();$('#auto').classList.add('on');$('#filter').classList.remove('on');$('#count').textContent='';$('#autoText').textContent='自动快门';$('#filterText').textContent='滤镜';
+ closed=false;pages=0;latched=false;absent=0;holdUntil=0;auto=true;selectMode(defaultMode);
+ clearLast();$('#auto').classList.add('on');$('#count').textContent='';$('#autoText').textContent='自动快门';
  $('#done').disabled=$('#shutter').disabled=$('#torch').disabled=true;
  $('#sheet').hidden=$('#filters').hidden=true;edge.removeAttribute('points');
- for(const b of document.querySelectorAll('[data-mode]'))b.classList.toggle('on',b.dataset.mode==='color');
  requestAnimationFrame(start);
 };
 </script></body></html>`

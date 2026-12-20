@@ -60,8 +60,67 @@ function paint(c,lines,w,h){
  for(const line of lines){if(!line.length)continue;c.beginPath();c.moveTo(line[0][0]*w,line[0][1]*h);for(const [x,y] of line)c.lineTo(x*w,y*h);c.stroke()}
  c.restore();
 }
+function documentColor(d,w,h){
+ const size=Math.max(12,Math.round(Math.min(w,h)/20)),cols=Math.ceil(w/size),rows=Math.ceil(h/size);
+ const paper=new Float32Array(cols*rows*3),hist=new Uint32Array(256),stride=Math.max(1,Math.floor(size/32));
+ // The brightest pixel can be glare. Use the bright, low-chroma paper samples in each tile.
+ for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){
+  const x0=x*size,y0=y*size,x1=Math.min(w,x0+size),y1=Math.min(h,y0+size),t=3*(y*cols+x);
+  hist.fill(0);let samples=0;
+  for(let j=y0;j<y1;j+=stride)for(let k=x0;k<x1;k+=stride){
+   const i=(j*w+k)*4,r=d[i],g=d[i+1],b=d[i+2],l=(77*r+150*g+29*b)>>8;
+   if(l<92||Math.max(r,g,b)-Math.min(r,g,b)>Math.min(65,l*.32))continue;
+   hist[l]++;samples++;
+  }
+  if(samples*stride*stride<(x1-x0)*(y1-y0)*.10)continue;
+  let quantile=0,rank=samples*.79;
+  while(quantile<255&&(rank-=hist[quantile])>0)quantile++;
+  let nr=0,ng=0,nb=0,n=0;
+  for(let j=y0;j<y1;j+=stride)for(let k=x0;k<x1;k+=stride){
+   const i=(j*w+k)*4,r=d[i],g=d[i+1],b=d[i+2],l=(77*r+150*g+29*b)>>8;
+   if(Math.abs(l-quantile)>5||Math.max(r,g,b)-Math.min(r,g,b)>Math.min(65,l*.32))continue;
+   nr+=r;ng+=g;nb+=b;n++;
+  }
+  if(n){paper[t]=nr/n;paper[t+1]=ng/n;paper[t+2]=nb/n}
+ }
+ // Interpolate across small colored stamps and dark markings instead of treating them as paper.
+ const white=paper.slice();
+ for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){
+  const t=(y*cols+x)*3;
+  let n=0,r=0,g=0,b=0;
+  for(let j=Math.max(0,y-1);j<=Math.min(rows-1,y+1);j++)for(let k=Math.max(0,x-1);k<=Math.min(cols-1,x+1);k++){
+   const a=(j*cols+k)*3;if(!paper[a])continue;
+   const weight=a===t?6:1;
+   r+=weight*paper[a];g+=weight*paper[a+1];b+=weight*paper[a+2];n+=weight;
+  }
+  white[t]=n?r/n:255;white[t+1]=n?g/n:255;white[t+2]=n?b/n:255;
+ }
+ const mono=new Uint8Array(w*h);
+ for(let k=0,i=0;k<mono.length;k++,i+=4)mono[k]=(77*d[i]+150*d[i+1]+29*d[i+2])>>8;
+ const row=new Float32Array(3*cols);
+ for(let y=0,k=0;y<h;y++){
+  const v=clamp((y+.5)/size-.5,rows-1),top=Math.floor(v),bot=Math.min(top+1,rows-1),fy=v-top;
+  for(let i=0;i<row.length;i++)row[i]=white[top*row.length+i]*(1-fy)+white[bot*row.length+i]*fy;
+  for(let x=0;x<w;x++,k++){
+   const i=k*4,u=clamp((x+.5)/size-.5,cols-1),left=Math.floor(u),right=Math.min(left+1,cols-1),fx=u-left;
+   const l=mono[k],near=(mono[x?k-1:k]+mono[x<w-1?k+1:k]+mono[y?k-w:k]+mono[y<h-1?k+w:k])*.25;
+   const detail=Math.max(-20,Math.min(12,(l-near)*.75));
+   const r=d[i]*255/Math.max(92,row[left*3]*(1-fx)+row[right*3]*fx);
+   const g=d[i+1]*255/Math.max(92,row[left*3+1]*(1-fx)+row[right*3+1]*fx);
+   const b=d[i+2]*255/Math.max(92,row[left*3+2]*(1-fx)+row[right*3+2]*fx);
+   const lum=.299*r+.587*g+.114*b;
+   const chroma=Math.max(r,g,b)-Math.min(r,g,b);
+   const neutral=clamp((lum-212)/28,1)*clamp((32-chroma)/18,1);
+   const boost=detail+clamp((lum-237)/15,1)*5;
+   const factor=1.18*(1-neutral);
+   const base=255+(lum-255)*1.18+boost;
+   d[i]=base+(r-lum)*factor;d[i+1]=base+(g-lum)*factor;d[i+2]=base+(b-lum)*factor;
+  }
+ }
+}
 function enhance(d,w,h,mode,strength){
  if(mode==='color')return;
+ if(mode==='hd')return documentColor(d,w,h);
  const n=w*h;
  if(mode==='invert'||mode==='bright'||mode==='gray'){
   for(let i=0;i<d.length;i+=4){
@@ -106,11 +165,8 @@ function enhance(d,w,h,mode,strength){
     const delta=detail*strength*2.7;
     for(let j=i;j<i+3;j++)d[j]+=delta;
    }else{
-    const scale=1+(252/Math.max(92,bg)-1)*(mode==='hd'?1:strength);
-    for(let j=i;j<i+3;j++){
-     const v=d[j]*scale;
-     d[j]=mode==='hd'?(v-170)*1.17+178+detail*.85:v;
-    }
+    const scale=1+(252/Math.max(92,bg)-1)*strength;
+    for(let j=i;j<i+3;j++)d[j]*=scale;
    }
   }
  }
