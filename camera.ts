@@ -147,7 +147,9 @@ button svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.7
 #done{background:linear-gradient(145deg,#ffdf71,#ffc514);color:white;border-color:#ffdc5f}#done svg{stroke-width:2.4}
 footer{bottom:0;padding-bottom:max(24px,calc(env(safe-area-inset-bottom) + 14px));flex-direction:column;gap:17px;padding-top:32px;background:linear-gradient(transparent,#0006 52%,#0007)}
 nav{display:flex;gap:clamp(16px,5vw,25px);justify-content:center}nav button{display:flex;align-items:center;flex-direction:column;gap:7px;min-width:58px;font-size:12px;font-weight:500;white-space:nowrap;text-shadow:0 1px 5px #000}
-nav .round{width:50px;height:50px;position:relative}nav button.on .round{color:white}#torch.on .round{color:#ffdc58}#auto.on .round:after{content:'A';position:absolute;right:5px;bottom:5px;border-radius:50%;background:white;color:#282828;text-shadow:none;font:bold 10px/13px -apple-system,sans-serif;width:13px}
+nav .round{width:50px;height:50px;position:relative}nav button.on .round{color:white}#torch.on .round{color:#ffdc58}
+#auto:not(.on) .autoBadge,#auto.on .lowerCorner{display:none}
+#auto svg{overflow:visible}
 #bottom{position:relative;width:100%;display:grid;place-items:center;height:80px}
 #shutter{width:80px;height:80px;border:3px solid white;padding:4px;border-radius:50%;background:#0003}#shutter:after{content:'';display:block;width:100%;height:100%;border-radius:50%;background:white}#shutter:active:after{transform:scale(.91)}
 #recent{position:absolute;left:6px;bottom:7px;width:50px;height:64px;background:#111b;border:1.5px solid white;border-radius:7px;box-shadow:0 2px 8px #0005}#recent img{width:100%;height:100%;object-fit:contain;display:block;border-radius:6px}#count:empty{display:none}#count{position:absolute;top:-7px;right:-8px;min-width:21px;padding:0 5px;border-radius:12px;color:#161616;background:#ffda4a;font-size:12px;font-weight:600;line-height:21px}
@@ -230,7 +232,14 @@ button .boltIcon{display:block;width:21px;height:21px;flex:none;fill:currentColo
 <nav>
 <button id="torch" aria-haspopup="menu" aria-controls="flashChoices" aria-expanded="false" data-flash-mode="off" disabled><span class="round">${flashModes.map(({ mode }) => flashIcon(mode)).join('')}</span><span id="torchText">闪光灯</span></button>
 <button id="filter"><span class="round"><svg viewBox="0 0 24 24"><circle cx="12" cy="7.8" r="5.6"/><circle cx="7.8" cy="15.6" r="5.6"/><circle cx="16.2" cy="15.6" r="5.6"/></svg></span><span id="filterText">滤镜</span></button>
-<button id="auto" class="on"><span class="round"><svg viewBox="0 0 24 24"><path d="M3 8V5q0-2 2-2h3M16 3h3q2 0 2 2v3M3 16v3q0 2 2 2h3M16 21h3q2 0 2-2v-3"/><circle cx="12" cy="12" r="5"/></svg></span><span id="autoText">快门</span></button>
+<button id="auto" class="on"><span class="round"><svg viewBox="0 0 24 24" aria-hidden="true">
+ <path d="M3 8V5q0-2 2-2h3M16 3h3q2 0 2 2v3M3 16v3q0 2 2 2h3"/><path class="lowerCorner" d="M16 21h3q2 0 2-2v-3"/>
+ <circle cx="12" cy="12" r="5"/>
+ <g class="autoBadge" transform="translate(18.8 18.6)">
+  <circle r="5.4" fill="white" stroke="#282828" stroke-width="1"/>
+  <path d="M-2.25 2.45 0-2.65 2.25 2.45M-1.42 .65H1.42" stroke="#282828" stroke-width="1.15"/>
+ </g>
+</svg></span><span id="autoText">快门</span></button>
 </nav>
 <div id="bottom"><button id="recent" aria-label="查看最近一页" hidden><img alt=""><span id="count"></span></button><button aria-label="拍照" id="shutter" disabled></button></div></footer>
 <div id="captureError" role="alert" hidden></div>

@@ -194,6 +194,10 @@ function useMainImage(page: Page | undefined, comparing: boolean) {
   return { image, zoom, offset, gestures }
 }
 
+function hasStrength(mode?: Mode) {
+  return mode === 'bright' || mode === 'sharp' || mode === 'shadow'
+}
+
 function FilterStrip({ page, choose }: { page: Page, choose: (mode: Mode, strength?: number) => Promise<void> | undefined }) {
   const [images, setImages] = useState<(UIImage | null)[]>([])
   const selected = page.edits?.mode ?? 'color'
@@ -233,7 +237,7 @@ function FilterStrip({ page, choose }: { page: Page, choose: (mode: Mode, streng
         </Button>)}
       </HStack>
     </ScrollView>
-    {['bright', 'sharp', 'shadow'].includes(selected) ? <HStack>
+    {hasStrength(selected) ? <HStack>
       <Image systemName="slider.horizontal.3" font={13} foregroundStyle={secondary} />
       <Text font="caption" foregroundStyle={secondary}>强度</Text>
       <Slider tint={accent} min={0} max={1} step={0.05} value={level}
@@ -315,7 +319,14 @@ function CropSheet({ web, commit }: { web: WebViewController, commit: (edits: Ed
   </NavigationStack>
 }
 
-const previewHeight = Math.max(368, Math.min(552, Device.screen.height - 410))
+function imageAreaHeight(height: number, multiple: boolean, mode?: Mode) {
+  const controls = 62 + 0.5 + 46 + 2 * 7 + 2 * 8
+  const options = mode === 'erase' ? 42 : multiple ? 31 : 0
+  const slider = hasStrength(mode) ? 40 : 0
+  const pageBar = 44 + 4
+  const margins = 3 * 6
+  return Math.max(200, Math.floor(height - margins - controls - options - slider - pageBar))
+}
 
 type OrderRow = { id: string, initial: number }
 
@@ -614,13 +625,9 @@ function Scanner() {
     })
   }
 
-  return <NavigationStack tint={ink}>
-    <ScrollView navigationTitle="scanner" navigationBarTitleDisplayMode="inline"
-      toolbar={{
-        cancellationAction: <Button tint={ink} action={close}><Image foregroundStyle={ink} systemName="xmark" /></Button>,
-        ...(page ? { primaryAction: <Button tint={ink} action={() => run(() => exportPDF(store.value, 'share'))}><Image foregroundStyle={ink} systemName="square.and.arrow.up" /></Button> } : {})
-      }} background={canvas} tint={ink}>
-      <VStack padding={{ horizontal: page ? 9 : 14, top: page ? 8 : Math.max(16, Math.min(128, (Device.screen.height - 480) * 0.28)), bottom: page ? 8 : 18 }} spacing={page ? 8 : 12}>
+  function content(previewHeight: number) {
+    return (
+      <VStack padding={{ horizontal: page ? 9 : 14, top: page ? 6 : Math.max(16, Math.min(128, (Device.screen.height - 480) * 0.28)), bottom: page ? 6 : 18 }} spacing={page ? 6 : 12}>
         {!page ? <VStack padding={20} spacing={24} background={<RoundedRectangle cornerRadius={22} fill={card} stroke={cardStroke} shadow={cardShadow} />}>
           <VStack spacing={16} padding={{ top: 12, bottom: 2 }} frame={{ maxWidth: 'infinity' }}>
             <SVG code={scannerMark} resizable frame={{ width: 240, height: 164 }} />
@@ -650,7 +657,7 @@ function Scanner() {
             }}</GeometryReader>
           </VStack>
         </VStack> : null}
-        {page ? <VStack padding={{ horizontal: 4, vertical: 8 }} spacing={4} background={<RoundedRectangle cornerRadius={18} fill={card} stroke={cardStroke} shadow={cardShadow} />}>
+        {page ? <VStack spacing={4}>
           <ScrollView axes="horizontal" scrollIndicator="hidden" scrollTargetBehavior="paging" scrollDisabled={busy || viewer.zoom > 1}
             scrollPosition={{ value: page.id, anchor: 'center', onChanged: syncVisiblePage }}
             frame={{ height: previewHeight }}>
@@ -661,7 +668,7 @@ function Scanner() {
                   const current = item.id === page.id
                   const image = current && viewer.image ? viewer.image : picture(item)
                   const bounds = {
-                    width: Number.isFinite(size.width) && size.width > 0 ? size.width : Math.max(1, Device.screen.width - 26),
+                    width: Number.isFinite(size.width) && size.width > 0 ? size.width : Math.max(1, Device.screen.width - 18),
                     height: Number.isFinite(size.height) && size.height > 0 ? size.height : previewHeight
                   }
                   const frame = fitImage(image, bounds)
@@ -729,7 +736,7 @@ function Scanner() {
             <GeometryReader>{({ size }: { size: Size }) => {
               const frame = { width: Math.max(0, size.width / 5), height: 46, alignment: 'center' as const }
               const toolIcon = (name: string) => <Image systemName={name} foregroundStyle={ink} font={17} fontWeight="medium"
-                frame={{ width: 36, height: 27 }} background={badge()} />
+                frame={{ width: 36, height: 27 }} />
               const toolFont = 11
               return <HStack spacing={0} tint={ink}>
                 <Menu frame={frame} tint={ink} foregroundStyle={ink} label={<VStack spacing={3} frame={frame} foregroundStyle={ink} contentShape={{ type: 'rect' }}>
@@ -764,7 +771,19 @@ function Scanner() {
           </VStack>
         </VStack> : null}
       </VStack>
-    </ScrollView>
+    )
+  }
+
+  return <NavigationStack tint={ink}>
+    <GeometryReader navigationTitle="scanner" navigationBarTitleDisplayMode="inline"
+      toolbar={{
+        cancellationAction: <Button tint={ink} action={close}><Image foregroundStyle={ink} systemName="xmark" /></Button>,
+        ...(page ? { primaryAction: <Button tint={ink} action={() => run(() => exportPDF(store.value, 'share'))}><Image foregroundStyle={ink} systemName="square.and.arrow.up" /></Button> } : {})
+      }} background={canvas} tint={ink}>
+      {({ size }: { size: Size }) => <ScrollView>
+        {content(imageAreaHeight(size.height, count > 1, page?.edits?.mode))}
+      </ScrollView>}
+    </GeometryReader>
   </NavigationStack>
 }
 
