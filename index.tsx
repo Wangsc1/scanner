@@ -107,16 +107,21 @@ function TextRecognition({ pages, index, onChange }: {
 
 type Size = { width: number, height: number }
 
-function ImagePreview({ item, title }: { item: Page, title: string }) {
-  const [image, setImage] = useState(item.preview)
+function useMainImage(page: Page | undefined, comparing: boolean) {
+  const [full, setFull] = useState<{ id: string, edits?: Edits, image: UIImage } | null>(null)
   useEffect(() => {
+    if (!page) { setFull(null); return }
     let visible = true
-    picture(item).then(full => { if (visible) setImage(full) }).catch(() => {
-      if (visible) Dialog.alert({ title: '高清预览失败', message: '当前显示的是缩略图。' })
+    const load = () => picture(page).then(image => {
+      if (visible) setFull({ id: page.id, edits: page.edits, image })
+    }).catch(() => {
+      if (visible) Dialog.alert({ title: '高清图片读取失败', message: '当前显示的是工作图，请重新处理该页。' })
     })
-    return () => { visible = false }
-  }, [item])
-  const dismiss = Navigation.useDismiss()
+    const timer = setTimeout(load, page.edits ? 90 : 0)
+    return () => { visible = false; clearTimeout(timer) }
+  }, [page?.id, page?.edits])
+  const image = comparing && page?.comparison ? page.comparison
+    : full && page?.id === full.id && page.edits === full.edits ? full.image : page?.preview
   const [zoom, setZoom] = useState(1)
   const [offset, setOffset] = useState({ x: 0, y: 0 })
   const baseZoom = useRef(1)
@@ -136,11 +141,7 @@ function ImagePreview({ item, title }: { item: Page, title: string }) {
   }
 
   function drag(size: Size, shift: Size, ended: boolean) {
-    if (pinching.current) return
-    if (baseZoom.current === 1) {
-      if (ended && shift.height >= 75 && shift.height > Math.abs(shift.width)) dismiss()
-      return
-    }
+    if (!image || pinching.current || baseZoom.current === 1) return
     const fit = Math.min(size.width / image.width, size.height / image.height) * baseZoom.current
     const bound = (v: number, delta: number) => Math.sign(v) * Math.min(Math.abs(v), Math.max(0, delta / 2))
     const next = {
@@ -151,23 +152,25 @@ function ImagePreview({ item, title }: { item: Page, title: string }) {
     if (ended) baseOffset.current = next
   }
 
-  return <NavigationStack tint={accent} presentationDragIndicator="visible">
-    <VStack background={canvas} navigationTitle={title} navigationBarTitleDisplayMode="inline"
-      toolbar={{ confirmationAction: <Button title="完成" action={() => dismiss()} /> }}>
-      <GeometryReader>{({ size }: { size: Size }) =>
-        <VStack frame={{ width: size.width, height: size.height }} clipped
-          onTapGesture={{ count: 2, perform: () => resize(zoom > 1 ? 1 : 2, true) }}
-          onDragGesture={{ coordinateSpace: 'global',
-            onChanged: ({ translation }: { translation: Size }) => drag(size, translation, false),
-            onEnded: ({ translation }: { translation: Size }) => drag(size, translation, true) }}
-          simultaneousGesture={MagnifyGesture(0.02)
-            .onChanged(v => { pinching.current = true; resize(baseZoom.current * v.magnification, false) })
-            .onEnded(v => { resize(baseZoom.current * v.magnification, true); pinching.current = false })}>
-          <Image image={image} resizable scaleToFit scaleEffect={zoom} offset={offset} />
-        </VStack>}
-      </GeometryReader>
-    </VStack>
-  </NavigationStack>
+  useEffect(() => {
+    pinching.current = false
+    resize(1, true)
+  }, [page?.id, page?.edits?.turns, page?.edits?.points])
+
+  function gestures(size: Size) {
+    return {
+      onTapGesture: { count: 2, perform: () => resize(zoom > 1 ? 1 : 2, true) },
+      onDragGesture: zoom > 1 ? {
+        coordinateSpace: 'global' as const,
+        onChanged: ({ translation }: { translation: Size }) => drag(size, translation, false),
+        onEnded: ({ translation }: { translation: Size }) => drag(size, translation, true)
+      } : undefined,
+      simultaneousGesture: MagnifyGesture(0.02)
+        .onChanged(v => { pinching.current = true; resize(baseZoom.current * v.magnification, false) })
+        .onEnded(v => { resize(baseZoom.current * v.magnification, true); pinching.current = false })
+    }
+  }
+  return { image, zoom, offset, gestures }
 }
 
 function FilterStrip({ page, choose }: { page: Page, choose: (mode: Mode, strength?: number) => Promise<void> | undefined }) {
@@ -340,6 +343,7 @@ function Scanner() {
   </HStack> : null
 
   const [allPages, setAllPages] = useState(false)
+  const viewer = useMainImage(page, comparing === page?.id)
 
   function update(replacement: Page) {
     setPages(store.value.map(p => p.id === replacement.id ? replacement : p))
@@ -349,15 +353,15 @@ function Scanner() {
     endComparison()
     const next = [...pages]
     let uncorrected = 0
-    async function append(image: UIImage, points?: number[][] | null, mode: Mode = source === 'camera' ? defaultScanMode : 'color') {
-      const raw = preparePage(image)
+    async function append(image: UIImage, points?: number[][] | null, mode: Mode = source === 'camera' ? defaultScanMode : 'color', captured?: Data) {
+      const raw = preparePage(image, captured)
       if (source === 'camera' && points === undefined) {
         try { points = await detectStill(raw.original) } catch { points = null }
       }
       let result: Page
       if (points || mode !== 'color') {
         const edits = modified(undefined, mode)
-        if (points) edits.points = points
+        if (points) { edits.points = points; edits.crop = 'auto' }
         try { result = await processed(raw, edits) } catch {
           uncorrected++
           result = raw
@@ -378,7 +382,7 @@ function Scanner() {
       })
       for (const shot of session.shots) {
         const image = UIImage.fromData(shot.jpeg)
-        if (image) await append(image, shot.points, shot.mode)
+        if (image) await append(image, shot.points, shot.mode, shot.jpeg)
       }
       if (session.native) {
         const image = await Photos.takePhoto()
@@ -429,16 +433,6 @@ function Scanner() {
     setPages(next)
   }
 
-  async function preview(item: Page) {
-    const position = store.value.findIndex(p => p.id === item.id)
-    if (position < 0) return
-    setSelectedID(item.id)
-    await Navigation.present({
-      element: <ImagePreview item={item} title={`${position + 1} / ${count}`} />,
-      modalPresentationStyle: 'pageSheet'
-    })
-  }
-
   async function showText() {
     if (page.status === 'pending') {
       try { update(await recognize(page)) } catch {
@@ -452,6 +446,16 @@ function Scanner() {
   }
 
   async function processed(item: Page, edits?: Edits) {
+    if (edits?.mode === 'hd' && !edits.crop) {
+      const points = await detectStill(item.working).catch(() => null)
+      if (points) {
+        let geometry: Edits = { ...modified(undefined, 'hd'), points }
+        for (let i = 0; i < edits.turns; i++) geometry = modified(geometry, 'rotate')
+        edits = { ...edits, points: geometry.points, crop: 'auto' }
+      } else {
+        edits = { ...edits, crop: 'checked' }
+      }
+    }
     const [jpeg, before] = edits ? await renderImages(item.working, edits, 'preview') : [item.working]
     if (!jpeg) throw new Error('无法读取处理后的图片。')
     return applyEdit(item, jpeg, edits, before)
@@ -504,7 +508,7 @@ function Scanner() {
         })
       }
     } finally { web.dispose() }
-    if (result.edits) await apply(result.edits)
+    if (result.edits) await apply(erase ? result.edits : { ...result.edits, crop: 'manual' })
   }
 
   async function close() {
@@ -549,20 +553,22 @@ function Scanner() {
           </VStack>
         </VStack> : null}
         {page ? <VStack padding={{ horizontal: 4, vertical: 8 }} spacing={4} background={<RoundedRectangle cornerRadius={22} fill={card} />}>
-          <ScrollView axes="horizontal" scrollIndicator="hidden" scrollTargetBehavior="paging"
+          <ScrollView axes="horizontal" scrollIndicator="hidden" scrollTargetBehavior="paging" scrollDisabled={viewer.zoom > 1}
             scrollPosition={{ value: page.id, anchor: 'center', onChanged: select }}
             frame={{ height: previewHeight }}>
             <LazyHStack spacing={0} scrollTargetLayout>
               {pages.map(item => <VStack key={item.id} spacing={0} frame={{ height: previewHeight }}
                 containerRelativeFrame={{ axes: 'horizontal', count: 1, span: 1, spacing: 0 }}>
                 <GeometryReader>{({ size }: { size: Size }) => {
-                  const image = comparing === item.id && item.comparison ? item.comparison : item.preview
+                  const current = item.id === page.id
+                  const image = current && viewer.image ? viewer.image : item.preview
                   const scale = Math.min(size.width / image.width, size.height / image.height)
-                  return <VStack frame={{ width: size.width, height: size.height, alignment: 'center' }}>
+                  return <VStack clipped frame={{ width: size.width, height: size.height, alignment: 'center' }}>
                     <ZStack alignment="topLeading">
                       <Image image={image} resizable scaleToFit frame={{ width: image.width * scale, height: image.height * scale }}
                         shadow={{ color: 'rgba(0,0,0,0.12)', radius: 5, x: 0, y: 2 }}
-                        onTapGesture={() => run(() => preview(item))} />
+                        scaleEffect={current ? viewer.zoom : 1} offset={current ? viewer.offset : { x: 0, y: 0 }}
+                        {...(current ? viewer.gestures(size) : {})} />
                       <Button buttonStyle="plain" action={() => run(() => removePage(item.id))}>
                         <VStack frame={{ width: 44, height: 44 }} contentShape={{ type: 'rect' }}>
                           <Image systemName="trash" font={16} foregroundStyle="white" frame={{ width: 30, height: 30 }}

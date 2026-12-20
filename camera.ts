@@ -192,8 +192,8 @@ async function capture(automatic){
  busy=true;$('#shutter').disabled=true;
  const full=document.createElement('canvas');
  try{
-  drawVisible(full,2400);
-  const points=locate(full,small);
+  drawVisible(full,4096);
+  const points=mode==='hd' ? (locateDocument(full) ?? locate(full,small)) : locate(full,small);
   if(automatic&&(!points||!anchor||distance(points,anchor)>.025)){return}
   const jpeg=full.toDataURL('image/jpeg',.95).split(',')[1];if(!jpeg)throw Error();
   const filter=mode;
@@ -210,7 +210,7 @@ async function start(){
  const request=++epoch;
  try{
   if(!navigator.mediaDevices?.getUserMedia)return fail();
-  const media=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{exact:'environment'},width:{ideal:2560},height:{ideal:1920}}});
+  const media=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{exact:'environment'},width:{ideal:3840},height:{ideal:2160}}});
   if(request!==epoch||closed||document.hidden){media.getTracks().forEach(t=>t.stop());return}
   stream=media;track=media.getVideoTracks()[0];track.onended=()=>{if(!closed&&request===epoch&&stream)fail()};video.srcObject=media;
   watchdog=setTimeout(()=>{if(video.readyState<2)fail()},6500);

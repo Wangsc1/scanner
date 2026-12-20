@@ -93,6 +93,78 @@ function locate(input,canvas,allowPartial=false){
  const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(input,0,0,W,H);
  return paperCorners(ctx.getImageData(0,0,W,H).data,W,H,allowPartial);
 }
+// A close-up can have one or two paper edges outside the frame. Fit the visible
+// outer edges independently; do not substitute a printed table for a missing edge.
+function documentEdges(input,w,h){
+ const luma=new Uint8Array(w*h);
+ for(let k=0,i=0;k<luma.length;k++,i+=4)luma[k]=(77*input[i]+150*input[i+1]+29*input[i+2])>>8;
+ function edge(side){
+  const horizontal=side%2===0,span=horizontal?w:h,depth=horizontal?h:w;
+  const at=(u,d)=>luma[side===0?d*w+u:side===1?u*w+w-1-d:side===2?(h-1-d)*w+u:u*w+d];
+  const hits=[];
+  for(let n=0;n<64;n++){
+   const u=Math.round((.07+.86*n/63)*(span-1));
+   let outer=0;
+   for(let v=0;v<=Math.floor(depth*.34);v++){
+    outer+=at(u,v);
+    if(v<2)continue;
+    const base=outer/(v+1),outside=(at(u,v-2)+at(u,v-1)+at(u,v))/3;
+    const inside=(at(u,v+2)+at(u,v+3)+at(u,v+4))/3;
+    if(inside<85||inside-outside<20||inside-base<16)continue;
+    let support=0;
+    for(let d=5;d<=17;d+=2)if(at(u,v+d)>outside+14)support++;
+    if(support<5)continue;
+    hits.push([u,v+1.5]);break;
+   }
+  }
+  if(hits.length<25)return null;
+  let best=[];
+  for(let i=0;i<hits.length;i+=2)for(let j=i+1;j<hits.length;j+=2){
+   const [x,y]=hits[i],[a,b]=hits[j];if(a-x<span*.23)continue;
+   const slope=(b-y)/(a-x);if(Math.abs(slope)>.54)continue;
+   const inliers=hits.filter(p=>Math.abs(p[1]-y-slope*(p[0]-x))<2.6);
+   if(inliers.length>best.length)best=inliers;
+  }
+  if(best.length<25||best[best.length-1][0]-best[0][0]<span*.43)return null;
+  let sx=0,sy=0,sxx=0,sxy=0;
+  for(const [x,y] of best){sx+=x;sy+=y;sxx+=x*x;sxy+=x*y}
+  const a=(best.length*sxy-sx*sy)/(best.length*sxx-sx*sx),b=(sy-a*sx)/best.length;
+  // Allow for a slightly bowed sheet without cutting a fixed margin off every side.
+  const residuals=hits.map(([x,y])=>y-(a*x+b)).filter(d=>Math.abs(d)<depth*.016).sort((a,b)=>a-b);
+  const inset=2.8+Math.min(depth*.012,Math.max(0,residuals[Math.floor(residuals.length*.98)]||0));
+  const start=(b+inset)/(depth-1),end=(b+a*(span-1)+inset)/(depth-1);
+  if(Math.min(start,end)<-.08||Math.max(start,end)>.42)return null;
+  return {a:end-start,b:start,n:best.length};
+ }
+ const sides=[0,1,2,3].map(edge),found=sides.filter(Boolean);
+ if(found.length<2||found.reduce((total,x)=>total+x.n,0)<68)return null;
+ if(found.length<4&&found.some(x=>Math.max(x.b,x.a+x.b)>.22))return null;
+ const [top,right,bottom,left]=sides.map((line,i)=>{
+  const a=line?.a??0,b=line?.b??0;
+  return i===1||i===2?[-a,1-b]:[a,b];
+ });
+ function intersection([m,c],[a,b]){
+  const x=(a*c+b)/(1-a*m),y=m*x+c;
+  return [Math.max(0,Math.min(1,x)),Math.max(0,Math.min(1,y))];
+ }
+ const p=[intersection(top,left),intersection(top,right),intersection(bottom,right),intersection(bottom,left)];
+ if(!p.every(([x,y],i)=>{const [a,b]=p[(i+1)%4],[u,v]=p[(i+2)%4];return (a-x)*(v-b)-(b-y)*(u-a)>.20}))return null;
+ return p;
+}
+function locateDocument(input){
+ const w=input.naturalWidth||input.width,h=input.naturalHeight||input.height;
+ const scale=Math.min(1,640/Math.max(w,h)),canvas=document.createElement('canvas');
+ const W=canvas.width=Math.round(w*scale),H=canvas.height=Math.round(h*scale);
+ if(Math.min(W,H)<100)return null;
+ const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(input,0,0,W,H);
+ const pixels=ctx.getImageData(0,0,W,H).data;
+ const p=paperCorners(pixels,W,H);
+ if(p){
+  const cx=p.reduce((n,q)=>n+q[0],0)/4,cy=p.reduce((n,q)=>n+q[1],0)/4;
+  return p.map(([x,y])=>[x+(cx-x)*.008,y+(cy-y)*.008]);
+ }
+ return documentEdges(pixels,W,H);
+}
 `
 
 export async function detectStill(source: Data): Promise<number[][] | null> {
@@ -101,6 +173,6 @@ export async function detectStill(source: Data): Promise<number[][] | null> {
     await web.loadHTML(`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:">`)
     return await web.callAsyncJavaScript<number[][] | null>(`${detector}
       const img=new Image();img.src='data:image/jpeg;base64,'+base64;await img.decode();
-      return locate(img,document.createElement('canvas'))`, { base64: source.toBase64String() })
+      return locateDocument(img)`, { base64: source.toBase64String() })
   } finally { web.dispose() }
 }

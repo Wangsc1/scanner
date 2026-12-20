@@ -4,7 +4,7 @@ export const filterTitles: Record<Mode, string> = {
   color: '原图', hd: '智能高清', shadow: '去阴影', erase: '去除手写', bright: '增亮',
   sharp: '增强锐化', save: '省墨', gray: '灰度', ink: '黑白', invert: '反色'
 }
-export type Edits = { points: number[][], turns: number, mode: Mode, strength?: number, strokes?: number[][][] }
+export type Edits = { crop?: 'auto' | 'manual' | 'checked', points: number[][], turns: number, mode: Mode, strength?: number, strokes?: number[][][] }
 export type Change = Mode | 'rotate'
 
 export function modified(previous: Edits | undefined, change: Change): Edits {
@@ -18,7 +18,9 @@ export function modified(previous: Edits | undefined, change: Change): Edits {
 
 export const kernel = `
 function orient(){
- const w=img.naturalWidth,h=img.naturalHeight,t=edits.turns;
+ // Limit large temporary canvas buffers while retaining the original source for restore.
+ const ratio=Math.min(1,4096/Math.max(img.naturalWidth,img.naturalHeight),Math.sqrt(12582912/(img.naturalWidth*img.naturalHeight)));
+ const w=Math.max(1,Math.round(img.naturalWidth*ratio)),h=Math.max(1,Math.round(img.naturalHeight*ratio)),t=edits.turns;
  source.width=t%2?h:w;source.height=t%2?w:h;
  const c=source.getContext('2d',{willReadFrequently:true});c.translate(source.width/2,source.height/2);c.rotate(t*Math.PI/2);c.drawImage(img,-w/2,-h/2);
 }
@@ -35,7 +37,7 @@ function rectify(limit){
  }
  const p=corners.map(([x,y])=>[x*(w-1),y*(h-1)]);
  const len=(i,j)=>Math.hypot(p[i][0]-p[j][0],p[i][1]-p[j][1]);
- const rw=Math.max(len(0,1),len(2,3))+1,rh=Math.max(len(0,3),len(1,2))+1,k=Math.min(1,limit/Math.max(rw,rh));
+ const rw=Math.max(len(0,1),len(2,3))+1,rh=Math.max(len(0,3),len(1,2))+1,k=Math.min(1,limit/Math.max(rw,rh),Math.sqrt(12582912/(rw*rh)));
  const W=Math.max(2,Math.round(rw*k)),H=Math.max(2,Math.round(rh*k));
  const [[x0,y0],[x1,y1],[x2,y2],[x3,y3]]=p;
  // Inverse mapping from the output rectangle avoids gaps between source pixels.
@@ -95,6 +97,7 @@ function documentColor(d,w,h){
   }
   white[t]=n?r/n:255;white[t+1]=n?g/n:255;white[t+2]=n?b/n:255;
  }
+ const radius=Math.min(3,Math.max(1,Math.round(Math.min(w,h)/850)));
  const mono=new Uint8Array(w*h);
  for(let k=0,i=0;k<mono.length;k++,i+=4)mono[k]=(77*d[i]+150*d[i+1]+29*d[i+2])>>8;
  const row=new Float32Array(3*cols);
@@ -104,16 +107,21 @@ function documentColor(d,w,h){
   for(let x=0;x<w;x++,k++){
    const i=k*4,u=clamp((x+.5)/size-.5,cols-1),left=Math.floor(u),right=Math.min(left+1,cols-1),fx=u-left;
    const l=mono[k],near=(mono[x?k-1:k]+mono[x<w-1?k+1:k]+mono[y?k-w:k]+mono[y<h-1?k+w:k])*.25;
-   const detail=Math.max(-20,Math.min(12,(l-near)*.75));
+   const far=(mono[x>=radius?k-radius:k]+mono[x+radius<w?k+radius:k]+mono[y>=radius?k-w*radius:k]+mono[y+radius<h?k+w*radius:k])*.25;
+   const detail=Math.max(-32,Math.min(10,(l-near)*.75+(l-far)*.68));
    const r=d[i]*255/Math.max(92,row[left*3]*(1-fx)+row[right*3]*fx);
    const g=d[i+1]*255/Math.max(92,row[left*3+1]*(1-fx)+row[right*3+1]*fx);
    const b=d[i+2]*255/Math.max(92,row[left*3+2]*(1-fx)+row[right*3+2]*fx);
    const lum=.299*r+.587*g+.114*b;
    const chroma=Math.max(r,g,b)-Math.min(r,g,b);
-   const neutral=clamp((lum-212)/28,1)*clamp((32-chroma)/18,1);
-   const boost=detail+clamp((lum-237)/15,1)*5;
-   const factor=1.18*(1-neutral);
-   const base=255+(lum-255)*1.18+boost;
+   const neutral=clamp((40-chroma)/22,1);
+   const flat=Math.abs(l-near)<3.5&&Math.abs(l-far)<5;
+   if(flat&&lum>=242&&chroma<26){d[i]=d[i+1]=d[i+2]=255;continue}
+   const darkness=Math.max(0,255-lum);
+   const stroke=clamp((darkness-9)/33,1)*neutral;
+   const contrast=1.16+.42*stroke;
+   const factor=1.1*(1-neutral*clamp((lum-198)/36,1));
+   const base=255-darkness*contrast+detail+clamp((lum-232)/17,1)*6;
    d[i]=base+(r-lum)*factor;d[i+1]=base+(g-lum)*factor;d[i+2]=base+(b-lum)*factor;
   }
  }
@@ -179,15 +187,15 @@ const clamp=(n,m)=>Math.max(0,Math.min(n,m));
 ${kernel}
 img.src='data:image/jpeg;base64,'+base64;
 await img.decode();orient();
-return filters.map((mode,index)=>{
+return filters.map(mode=>{
  edits.mode=mode;
  const manual=mode==='erase' && edits.strokes?.length;
  if(manual)paint(source.getContext('2d'),edits.strokes,source.width,source.height);
- const pixels=rectify(index===1&&limit===900 ? 540 : limit);
+ const pixels=rectify(limit);
  if(manual)orient();
  out.width=pixels.width;out.height=pixels.height;
  out.getContext('2d').putImageData(pixels,0,0);
- const jpeg=out.toDataURL('image/jpeg',.94).split(',')[1];
+ const jpeg=out.toDataURL('image/jpeg',limit>900 ? .98 : .94).split(',')[1];
  if(!jpeg)throw Error('图片处理失败');
  return jpeg;
 });`
@@ -212,7 +220,7 @@ export async function renderImages(source: Data, edits: Edits, target: 'full' | 
     const encoded = await web.callAsyncJavaScript<string[]>(processImage, {
       base64: source.toBase64String(), edits,
       filters: target === 'samples' ? [...modes] : target === 'preview' && edits.mode !== 'color' ? [edits.mode, 'color'] : [edits.mode],
-      limit: target === 'samples' ? 132 : target === 'preview' ? 900 : 2400
+      limit: target === 'samples' ? 132 : target === 'preview' ? 900 : 4096
     })
     return encoded.map(s => {
       const image = Data.fromBase64String(s)

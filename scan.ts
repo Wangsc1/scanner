@@ -57,16 +57,13 @@ export async function recognize(page: Page): Promise<Page> {
   return { ...page, text, status: text ? 'ok' : 'empty' }
 }
 
-export function preparePage(image: UIImage): Page {
-  // Retain compressed pages and small previews instead of full camera frames.
+export function preparePage(image: UIImage, captured?: Data): Page {
   const size = Math.max(image.width, image.height) * image.scale
-  const normalized = size > 2400 || image.imageOrientation !== 'up'
-    ? image.preparingThumbnail({ width: Math.min(size, 2400), height: Math.min(size, 2400) })
-    : image
-  const jpeg = (normalized ?? image).toJPEGData(0.9)
-  const preview = (normalized ?? image).preparingThumbnail({ width: 540, height: 540 })
+  const normalized = image.imageOrientation === 'up' ? image : image.preparingThumbnail({ width: size, height: size }) ?? image
+  const jpeg = captured ?? normalized.toJPEGData(0.98)
+  const preview = normalized.preparingThumbnail({ width: 540, height: 540 })
   if (!jpeg || !preview) throw new Error('无法转换照片，请换一张试试。')
-  const working = size > 900 ? (normalized ?? image).preparingThumbnail({ width: 900, height: 900 })?.toJPEGData(0.94) ?? jpeg : jpeg
+  const working = size > 900 ? normalized.preparingThumbnail({ width: 900, height: 900 })?.toJPEGData(0.94) ?? jpeg : jpeg
   return { id: String(++nextID), original: jpeg, working, preview, text: '', status: 'pending' }
 }
 
