@@ -202,6 +202,9 @@ function verifySeams(src,w,h,frame,bounds){
    const outside=at(-6),near=at(-3),edge=at(0),inside=at(limit),beyond=at(limit+6);
    if(outside<0||near<0||edge<0||inside<0||beyond<0)continue;
    const gap=distance(outside,inside);
+   // Ink touching the boundary can match the desk in brightness, but not in hue.
+   const dr=src[edge]-src[outside],dg=src[edge+1]-src[outside+1],db=src[edge+2]-src[outside+2];
+   if(Math.max(dr,dg,db)-Math.min(dr,dg,db)>48)continue;
    if(gap<32||distance(edge,outside)>gap*.56||distance(outside,near)>gap*.36)continue;
    if(distance(outside,beyond)<gap*.56||src[inside+1]<src[outside+1]-35)continue;
    for(let j=1;j<limit;j++){
@@ -224,9 +227,131 @@ function verifySeams(src,w,h,frame,bounds){
   return line.map((value,k)=>value+sign*extra[k]/depth);
  });
 }
+// Track long, narrow ink ridges on a low-cost sampling of the rectified page.
+// A grid needs repeated lines in both directions; text and isolated rules are not anchors.
+function tableLines(gray,w,h,vertical){
+ const span=vertical?h:w,depth=vertical?w:h,stride=vertical?1:w;
+ const n=Math.min(168,Math.floor(span/4)),step=(span-1)/(n-1),tracks=[],active=[];
+ for(let k=0;k<n;k++){
+  const u=Math.round(k*step),base=vertical?u*w:u,peaks=[];
+  for(let j=5;j<depth-5;j++){
+   const idx=base+j*stride,l=gray[idx];
+   if(l>gray[idx-stride]||l>=gray[idx+stride])continue;
+   const bg=Math.min(gray[idx-4*stride],gray[idx+4*stride]);
+   if(bg-l<32)continue;
+   let sum=0,weight=0;
+   for(let q=-3;q<=3;q++){
+    const ink=Math.max(0,bg-gray[idx+q*stride]-8);
+    sum+=ink*q;weight+=ink;
+   }
+   peaks.push(j+sum/weight);
+  }
+  for(let z=active.length-1;z>=0;z--){
+   const line=active[z],last=line[line.length-1],gap=k-last.x;
+   if(gap>3){active.splice(z,1);if(line.length>=n*.24)tracks.push(line);continue}
+   const prev=line[Math.max(0,line.length-4)];
+   const slope=(last.y-prev.y)/Math.max(1,last.x-prev.x);
+   let pick=-1,error=1.2+step*.14*gap;
+   for(let i=0;i<peaks.length;i++){
+    const dist=Math.abs(peaks[i]-last.y-slope*gap);
+    if(dist<error&&Math.abs(peaks[i]-last.y)<1.2+step*.19*gap){pick=i;error=dist}
+   }
+   if(pick>=0){line.push({x:k,y:peaks[pick]});peaks.splice(pick,1)}
+  }
+  for(const y of peaks)active.unshift([{x:k,y}]);
+ }
+ tracks.push(...active);
+ const lines=[];
+ for(const path of tracks){
+  if(path.length<n*.24)continue;
+  const start=path[0].x,end=path[path.length-1].x;
+  if(path.length<(end-start+1)*.86)continue;
+  const center=path.reduce((s,p)=>s+p.y,0)/path.length;
+  if(center<depth*.022||center>depth*.978)continue;
+  if(path.some(p=>Math.abs(p.y-center)>depth*.035))continue;
+  const values=new Float32Array(n);
+  for(let i=0;i<path.length;i++){
+   const p=path[i],last=path[Math.max(0,i-1)];
+   values[p.x]=p.y;
+   for(let j=last.x+1;j<p.x;j++)values[j]=last.y+(p.y-last.y)*(j-last.x)/(p.x-last.x);
+  }
+  const smooth=new Float32Array(n);
+  for(let j=start;j<=end;j++){
+   const lo=Math.max(start,j-2),hi=Math.min(end,j+2);
+   let sum=0;for(let i=lo;i<=hi;i++)sum+=values[i];
+   smooth[j]=(sum/(hi-lo+1)-center)/(depth-1);
+  }
+  lines.push({center:center/(depth-1),start,end,smooth});
+ }
+ lines.sort((a,b)=>a.center-b.center);
+ const guides=lines.filter((l,i)=>!i||l.center-lines[i-1].center>.009);
+ if(guides.length<3||guides[guides.length-1].center-guides[0].center<.18)return null;
+ return {guides,n};
+}
+function tableField(gray,w,h){
+ const horizontal=tableLines(gray,w,h,false);if(!horizontal)return null;
+ const vertical=tableLines(gray,w,h,true);if(!vertical)return null;
+ const rows=horizontal.guides,cols=vertical.guides;
+ let crosses=0;
+ for(const row of rows)for(const col of cols){
+  const x=col.center*(horizontal.n-1),y=row.center*(vertical.n-1);
+  if(x>=row.start-3&&x<=row.end+3&&y>=col.start-3&&y<=col.end+3)crosses++;
+ }
+ if(crosses<9||rows.length+cols.length<8)return null;
+ // Missing sections in merged cells inherit the longer, neighboring lines.
+ function field({guides,n},x,y){
+  const pos=x*(n-1);let top=0,bottom=1,a=0,b=0;
+  for(const l of guides){
+   if(pos<l.start-2||pos>l.end+2)continue;
+   const u=Math.max(l.start,Math.min(l.end,pos)),i=Math.min(l.end-1,Math.floor(u));
+   const delta=l.smooth[i]+(l.smooth[i+1]-l.smooth[i])*(u-i);
+   if(y<l.center){bottom=l.center;b=delta;break}
+   top=l.center;a=delta;
+  }
+  return a+(b-a)*(y-top)/(bottom-top);
+ }
+ const N=97,dx=new Float32Array(N*N),dy=new Float32Array(N*N);
+ let max=0;
+ for(let j=0,k=0;j<N;j++)for(let i=0;i<N;i++,k++){
+  const u=i/(N-1),v=j/(N-1);
+  dx[k]=field(vertical,v,u);dy[k]=field(horizontal,u,v);
+  max=Math.max(max,Math.abs(dx[k])*w,Math.abs(dy[k])*h);
+ }
+ if(max<.9)return null;
+ // A correction must vanish at the paper rim. Limit local stretch at merged cells.
+ for(const field of [dx,dy]){
+  const limit=.19/(N-1);
+  for(const stride of [1,N])for(let q=0;q<N;q++){
+   const start=stride===1?q*N:q,end=start+(N-1)*stride;
+   field[start]=field[end]=0;
+   for(let i=start+stride;i<end;i+=stride)field[i]=Math.max(field[i-stride]-limit,Math.min(field[i-stride]+limit,field[i]));
+   for(let i=end-stride;i>start;i-=stride)field[i]=Math.max(field[i+stride]-limit,Math.min(field[i+stride]+limit,field[i]));
+  }
+ }
+ return {dx,dy,N};
+}
+function tableMesh(src,w,h,mapping,bounds,W,H){
+ if(Math.min(W,H)<300)return null;
+ const scale=Math.min(1,1100/Math.max(W,H)),cols=Math.round(W*scale),rows=Math.round(H*scale);
+ const gray=new Uint8Array(cols*rows),[top,right,bottom,left]=bounds;
+ const {a,b,d,e,g,t,x0,y0}=mapping;
+ for(let j=0,k=0;j<rows;j++){
+  const v=j/(rows-1),y=Math.round(v*(H-1)),L=left?left[y]:0,R=right?right[y]:0;
+  for(let i=0;i<cols;i++,k++){
+   const u=i/(cols-1),x=Math.round(u*(W-1));
+   const U=L+u*(1+R-L),V=v+(top?top[x]*(1-v):0)+(bottom?bottom[x]*v:0);
+   const z=1+g*U+t*V,X=Math.round((a*U+b*V+x0)/z),Y=Math.round((d*U+e*V+y0)/z);
+   const idx=4*(Y*w+X);
+   gray[k]=X<0||Y<0||X>=w||Y>=h?255:(77*src[idx]+150*src[idx+1]+29*src[idx+2])>>8;
+  }
+ }
+ return tableField(gray,cols,rows);
+}
 function geometry(limit){
  const w=source.width,h=source.height,ctx=source.getContext('2d');
- const mapping=straightFrame(w,h);
+ let mapping=straightFrame(w,h);
+ const fullSheet=edits.crop==='checked'&&edits.mode==='hd'&&limit>300;
+ if(!mapping&&fullSheet)mapping={a:w-1,b:0,d:0,e:h-1,g:0,t:0,x0:0,y0:0,width:w,height:h};
  if(!mapping){
   const k=Math.min(1,limit/Math.max(w,h)),W=Math.max(1,Math.round(w*k)),H=Math.max(1,Math.round(h*k));
   if(k===1)return ctx.getImageData(0,0,W,H);
@@ -244,10 +369,21 @@ function geometry(limit){
   bounds=verifySeams(src,w,h,mapping,registerEdges(edges));
  }
  const [top,right,bottom,left]=bounds;
+ const mesh=edits.crop==='auto'||fullSheet?tableMesh(src,w,h,mapping,bounds,W,H):null;
+ const size=mesh?mesh.N:0;
  for(let y=0,i=0;y<H;y++){
   const v=y*dv,L=left?left[y]:0,R=right?right[y]:0;
+  const row=v*(size-1),j=Math.min(size-2,row|0),blend=row-j;
   for(let x=0;x<W;x++,i+=4){
-   const u=x*du,U=L+u*(1+R-L),V=v+(top?top[x]*(1-v):0)+(bottom?bottom[x]*v:0);
+   const u=x*du;
+   let U=L+u*(1+R-L),V=v+(top?top[x]*(1-v):0)+(bottom?bottom[x]*v:0);
+   if(mesh){
+    const col=u*(size-1),m=Math.min(size-2,col|0),fx=col-m,k=j*size+m;
+    const wa=(1-fx)*(1-blend),wb=fx*(1-blend),wc=(1-fx)*blend,wd=fx*blend;
+    const {dx,dy}=mesh;
+    U+=dx[k]*wa+dx[k+1]*wb+dx[k+size]*wc+dx[k+size+1]*wd;
+    V+=dy[k]*wa+dy[k+1]*wb+dy[k+size]*wc+dy[k+size+1]*wd;
+   }
    const inv=1/(g*U+t*V+1),X=(a*U+b*V+x0)*inv,Y=(d*U+e*V+y0)*inv;
    if(X<-.5||Y<-.5||X>w-.5||Y>h-.5){dst[i]=dst[i+1]=dst[i+2]=dst[i+3]=255;continue}
    const l=X|0,m=Y|0,fx=Math.max(0,X-l),fy=Math.max(0,Y-m),A=4*(m*w+l),B=A+(l<w-1?4:0),C=A+(m<h-1?4*w:0),D=C+B-A;
@@ -481,38 +617,7 @@ export async function renderImages(source: Data, edits: Edits, target: 'full' | 
   }
 }
 
-export function editorHTML(base64: string, previous?: Edits, erasing = false) {
-  return `<!doctype html><html lang="zh"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
-<style>
-*{box-sizing:border-box;-webkit-user-select:none;-webkit-touch-callout:none}body{margin:0;height:100dvh;font:15px -apple-system,sans-serif;display:flex;flex-direction:column;gap:10px;padding:12px 12px max(14px,env(safe-area-inset-bottom))}footer{display:flex;gap:8px}button{color:inherit;font:inherit;padding:10px 6px;border:0;border-radius:12px;flex:1;white-space:nowrap}button:active{opacity:.7}main{position:relative;min-height:100px;flex:1;display:grid;place-items:center;touch-action:none}#surface{position:absolute;touch-action:none}canvas{width:100%;height:100%;display:block}#handles{position:absolute;inset:0;width:100%;height:100%;overflow:visible}#stage{position:fixed;inset:0;display:grid;place-items:center;z-index:5}[hidden]{display:none!important}@media(max-height:450px){body{gap:4px;padding:4px 12px}button{padding:5px}}
-html,body{overflow:hidden;overscroll-behavior:none}
-body.crop{position:fixed;inset:0;touch-action:none}
-body.crop,body.erase{color-scheme:light dark;background:#f2f2f7;color:#1c1c1e;padding:12px 16px max(16px,env(safe-area-inset-bottom))}
-main,#stage{background:white;border-radius:18px}
-main,footer button{box-shadow:inset 0 0 0 .5px #3c3c4319,0 3px 9px #0000000b}
-#surface{box-shadow:0 2px 6px #0002}
-#loupe{position:fixed;pointer-events:none;z-index:4;border-radius:50%;box-shadow:0 0 0 2px #fff,0 0 0 3px #0002,0 5px 16px #0003}
-@media(prefers-color-scheme:dark){#loupe{box-shadow:0 0 0 2px #888,0 5px 18px #0009}}
-button{background:white;font-size:16px;font-weight:500;min-height:46px;border-radius:15px}
-#toggle{display:flex;align-items:center;justify-content:center;gap:7px;color:#006f63;font-weight:600}
-#toggle>*{pointer-events:none}
-#toggle svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
-#apply{background:#007567;color:white}
-@media(prefers-color-scheme:dark){body.crop,body.erase{background:#000;color:#fff}main,#stage,button{background:#1c1c1e}main,footer button{box-shadow:inset 0 0 0 .5px #ffffff1c}#toggle{color:#67e2c6}#apply{background:#006e62}}
-</style></head><body class="${erasing ? 'erase' : 'crop'}">
-<main><div id="surface"><canvas id="display"></canvas><svg id="handles"></svg></div></main>
-<footer>${erasing ? '<button id="cancel">取消</button>' : ''}<button id="toggle"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="toggleIcon"/></svg><span>预览</span></button>${erasing ? '<button id="apply">应用</button>' : ''}</footer>
-<canvas id="loupe" aria-hidden="true" hidden></canvas>
-<div id="stage"></div>
-<script>
-'use strict';
-const $=s=>document.querySelector(s), main=$('main'), surface=$('#surface'), handles=$('#handles'),display=$('#display'),stage=$('#stage');
-const img=new Image(), source=document.createElement('canvas');
-const edits=${JSON.stringify(previous || { points: [[0,0],[1,0],[1,1],[0,1]], turns: 0, mode: 'color' })};
-const erasing=${erasing};
-if(!erasing)edits.crop='manual';
+export const cropControls = `
 let preview=false, drag=-1, ready=false, line=null, pointer=null, grab=null;
 const loupe=$('#loupe');
 function drawLoupe(r,p){
@@ -551,10 +656,6 @@ function drawLoupe(r,p){
  c.strokeStyle='rgba(255,255,255,.82)';c.lineWidth=4;c.stroke();
  c.strokeStyle='#08a98c';c.lineWidth=2.5;c.stroke();loupe.hidden=false;
 }
-function toggleLabel(title,path){
- $('#toggle span').textContent=title;$('#toggleIcon').setAttribute('d',path);
-}
-if(erasing){edits.strokes=edits.strokes||[];toggleLabel('撤销','M9 5L3 11L9 17M3 11H15A5 5 0 0 1 15 21H12')}
 const clamp=(n,m)=>Math.max(0,Math.min(n,m));
 function valid(p){
  return p.every(([x,y],i)=>{const [a,b]=p[(i+1)%4],[u,v]=p[(i+2)%4];return (a-x)*(v-b)-(b-y)*(u-a)>.002 && Math.hypot(a-x,b-y)>.025});
@@ -595,6 +696,45 @@ function endDrag(e){
 main.onpointerup=main.onpointercancel=main.onlostpointercapture=endDrag;
 window.addEventListener('blur',()=>endDrag());
 document.addEventListener('visibilitychange',()=>{if(document.hidden)endDrag()});
+`
+
+export function editorHTML(base64: string, previous?: Edits, erasing = false) {
+  return `<!doctype html><html lang="zh"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<style>
+*{box-sizing:border-box;-webkit-user-select:none;-webkit-touch-callout:none}body{margin:0;height:100dvh;font:15px -apple-system,sans-serif;display:flex;flex-direction:column;gap:10px;padding:12px 12px max(14px,env(safe-area-inset-bottom))}footer{display:flex;gap:8px}button{color:inherit;font:inherit;padding:10px 6px;border:0;border-radius:12px;flex:1;white-space:nowrap}button:active{opacity:.7}main{position:relative;min-height:100px;flex:1;display:grid;place-items:center;touch-action:none}#surface{position:absolute;touch-action:none}canvas{width:100%;height:100%;display:block}#handles{position:absolute;inset:0;width:100%;height:100%;overflow:visible}#stage{position:fixed;inset:0;display:grid;place-items:center;z-index:5}[hidden]{display:none!important}@media(max-height:450px){body{gap:4px;padding:4px 12px}button{padding:5px}}
+html,body{overflow:hidden;overscroll-behavior:none}
+body.crop{position:fixed;inset:0;touch-action:none}
+body.crop,body.erase{color-scheme:light dark;background:#f2f2f7;color:#1c1c1e;padding:12px 16px max(16px,env(safe-area-inset-bottom))}
+main,#stage{background:white;border-radius:18px}
+main,footer button{box-shadow:inset 0 0 0 .5px #3c3c4319,0 3px 9px #0000000b}
+#surface{box-shadow:0 2px 6px #0002}
+#loupe{position:fixed;pointer-events:none;z-index:4;border-radius:50%;box-shadow:0 0 0 2px #fff,0 0 0 3px #0002,0 5px 16px #0003}
+@media(prefers-color-scheme:dark){#loupe{box-shadow:0 0 0 2px #888,0 5px 18px #0009}}
+button{background:white;font-size:16px;font-weight:500;min-height:46px;border-radius:15px}
+#toggle{display:flex;align-items:center;justify-content:center;gap:7px;color:#006f63;font-weight:600}
+#toggle>*{pointer-events:none}
+#toggle svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+#apply{background:#007567;color:white}
+@media(prefers-color-scheme:dark){body.crop,body.erase{background:#000;color:#fff}main,#stage,button{background:#1c1c1e}main,footer button{box-shadow:inset 0 0 0 .5px #ffffff1c}#toggle{color:#67e2c6}#apply{background:#006e62}}
+</style></head><body class="${erasing ? 'erase' : 'crop'}">
+<main><div id="surface"><canvas id="display"></canvas><svg id="handles"></svg></div></main>
+<footer>${erasing ? '<button id="cancel">取消</button>' : ''}<button id="toggle"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="toggleIcon"/></svg><span>预览</span></button>${erasing ? '<button id="apply">应用</button>' : ''}</footer>
+<canvas id="loupe" aria-hidden="true" hidden></canvas>
+<div id="stage"></div>
+<script>
+'use strict';
+const $=s=>document.querySelector(s), main=$('main'), surface=$('#surface'), handles=$('#handles'),display=$('#display'),stage=$('#stage');
+const img=new Image(), source=document.createElement('canvas');
+const edits=${JSON.stringify(previous || { points: [[0,0],[1,0],[1,1],[0,1]], turns: 0, mode: 'color' })};
+const erasing=${erasing};
+if(!erasing)edits.crop='manual';
+function toggleLabel(title,path){
+ $('#toggle span').textContent=title;$('#toggleIcon').setAttribute('d',path);
+}
+if(erasing){edits.strokes=edits.strokes||[];toggleLabel('撤销','M9 5L3 11L9 17M3 11H15A5 5 0 0 1 15 21H12')}
+${cropControls}
 ${kernel}
 function render(){
  if(!ready)return;

@@ -381,15 +381,17 @@ function Scanner() {
     endComparison()
     const next = [...pages]
     const uncorrected: number[] = []
-    async function append(raw: Page, points?: number[][] | null, mode: Mode = source === 'camera' ? defaultScanMode : 'color') {
+    async function append(raw: Page, points?: number[][] | null, mode: Mode = source === 'camera' ? defaultScanMode : 'color', reviewed?: Edits) {
       if (points === undefined) {
         try { points = await detectStill(raw.working, source === 'album') } catch { points = null }
       }
       let result: Page
-      if (points || mode !== 'color') {
-        const edits = modified(undefined, mode)
-        if (points) { edits.points = points; edits.crop = 'auto' }
-        else if (source === 'camera') edits.crop = 'checked'
+      if (reviewed || points || mode !== 'color') {
+        const edits = reviewed ?? modified(undefined, mode)
+        if (!reviewed) {
+          if (points) { edits.points = points; edits.crop = 'auto' }
+          else if (source === 'camera') edits.crop = 'checked'
+        }
         try { result = await processed(raw, edits) } catch {
           uncorrected.push(next.length + 1)
           result = raw
@@ -412,7 +414,7 @@ function Scanner() {
       for (let i = 0; i < session.shots.length; i++) {
         const shot = session.shots[i]
         try {
-          await append(prepareShot(shot.jpeg), shot.points, shot.mode)
+          await append(prepareShot(shot.jpeg), shot.points, shot.mode, shot.edits)
         } catch { failed.push(i + 1) }
       }
       if (failed.length) await Dialog.alert({
