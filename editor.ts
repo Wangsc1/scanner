@@ -16,7 +16,7 @@ export function modified(previous: Edits | undefined, change: Change): Edits {
   return { ...edits, points, turns: (edits.turns + 1) % 4, ...(strokes ? { strokes } : {}) }
 }
 
-const kernel = `
+export const kernel = `
 function orient(){
  const w=img.naturalWidth,h=img.naturalHeight,t=edits.turns;
  source.width=t%2?h:w;source.height=t%2?w:h;

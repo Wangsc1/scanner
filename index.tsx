@@ -4,7 +4,7 @@ import {
   VStack, WebView, ZStack, modifiers, useEffect, useObservable, useRef, useState
 } from 'scripting'
 import { applyEdit, copyText, exportPDF, picture, preparePage, recognize } from './scan'
-import { captureDocuments } from './camera'
+import { captureDocuments, disposeCamera, type MountFinder } from './camera'
 import { detectStill } from './detect'
 import { closeRenderer, editorHTML, filterTitles, modes, modified, renderImages } from './editor'
 import type { Edits, Mode } from './editor'
@@ -215,6 +215,13 @@ function FilterStrip({ page, choose }: { page: Page, choose: (mode: Mode, streng
   </VStack>
 }
 
+function Viewfinder({ web, mount }: { web: WebViewController, mount: MountFinder }) {
+  const dismiss = Navigation.useDismiss()
+  useEffect(() => { mount(() => dismiss()) }, [])
+  return <WebView controller={web} ignoresSafeArea interactiveDismissDisabled={true}
+    frame={{ maxWidth: 'infinity', maxHeight: 'infinity' }} background="black" />
+}
+
 function CropSheet({ web, commit }: { web: WebViewController, commit: (edits: Edits) => void }) {
   const dismiss = Navigation.useDismiss()
   const { busy, run } = useOperation()
@@ -363,7 +370,12 @@ function Scanner() {
       setSelectedID(result.id)
     }
     if (source === 'camera') {
-      const session = await captureDocuments()
+      const session = await captureDocuments(async (web, mount) => {
+        await Navigation.present({
+          element: <Viewfinder web={web} mount={mount} />,
+          modalPresentationStyle: 'fullScreen', swipeBackBehavior: 'disabled'
+        })
+      })
       for (const shot of session.shots) {
         const image = UIImage.fromData(shot.jpeg)
         if (image) await append(image, shot.points, shot.mode)
@@ -642,6 +654,6 @@ function Scanner() {
 async function main() {
   try {
     await Navigation.present({ element: <Scanner />, modalPresentationStyle: 'fullScreen', swipeBackBehavior: 'disabled' })
-  } finally { closeRenderer(); Script.exit() }
+  } finally { disposeCamera(); closeRenderer(); Script.exit() }
 }
 main()
