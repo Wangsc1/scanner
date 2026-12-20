@@ -33,12 +33,23 @@ function jpegInfo(bytes: Uint8Array) {
 // PDF image streams use the encoded dimensions, not UIImage's orientation-adjusted size.
 function placement(width: number, height: number, orientation: number) {
   const swap = orientation >= 5 && orientation <= 8
-  const w = swap ? height : width, h = swap ? width : height
+  const imageWidth = swap ? height : width, imageHeight = swap ? width : height
+  const landscape = imageWidth > imageHeight
+  const pageWidth = (landscape ? 297 : 210) * 72 / 25.4
+  const pageHeight = (landscape ? 210 : 297) * 72 / 25.4
+  const scale = Math.min(pageWidth / imageWidth, pageHeight / imageHeight)
+  const w = imageWidth * scale, h = imageHeight * scale
   const transforms = [
     [w, 0, 0, h, 0, 0], [-w, 0, 0, h, w, 0], [-w, 0, 0, -h, w, h], [w, 0, 0, -h, 0, h],
     [0, -h, -w, 0, w, h], [0, -h, w, 0, 0, h], [0, h, w, 0, 0, 0], [0, h, -w, 0, w, 0]
   ]
-  return { w, h, matrix: (transforms[orientation - 1] ?? transforms[0]).join(' ') }
+  const matrix = transforms[orientation - 1] ?? transforms[0]
+  matrix[4] += (pageWidth - w) / 2
+  matrix[5] += (pageHeight - h) / 2
+  return {
+    pageWidth: pageWidth.toFixed(5), pageHeight: pageHeight.toFixed(5),
+    matrix: matrix.map(v => v.toFixed(5)).join(' ')
+  }
 }
 
 export async function imagePDF(count: number, getImage: (index: number) => Promise<Data>): Promise<Data> {
@@ -63,8 +74,8 @@ export async function imagePDF(count: number, getImage: (index: number) => Promi
     const info = bytes && jpegInfo(bytes)
     if (!info || !bytes) throw new Error(`第 ${i + 1} 页图像不完整，未导出。`)
     const id = 3 + 3 * i
-    const { w, h, matrix } = placement(info.width, info.height, info.orientation)
-    object(id, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] /Resources << /XObject << /Photo ${id + 1} 0 R >> >> /Contents ${id + 2} 0 R >>\nendobj`)
+    const { pageWidth, pageHeight, matrix } = placement(info.width, info.height, info.orientation)
+    object(id, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidth} ${pageHeight}] /Resources << /XObject << /Photo ${id + 1} 0 R >> >> /Contents ${id + 2} 0 R >>\nendobj`)
     object(id + 1, `<< /Type /XObject /Subtype /Image /Width ${info.width} /Height ${info.height} /ColorSpace /${info.space} /BitsPerComponent 8 /Filter /DCTDecode /Length ${bytes.length} >>\nstream`)
     append(bytes)
     append('\nendstream\nendobj\n')

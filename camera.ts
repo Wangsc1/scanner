@@ -32,6 +32,7 @@ async function openFinder() {
     session.shots.push({ jpeg, points: item.points, mode: item.mode })
     return session.shots.length
   })
+  await web.addScriptMessageHandler('shotCount', () => web === finder && session ? session.shots.length : null)
   await web.addScriptMessageHandler('exitCamera', (action: string) => {
     if (!session || session.action || web !== finder) return
     session.action = action
@@ -90,6 +91,7 @@ nav .round{width:50px;height:50px}nav button.on .round{color:#ffdc58}#auto.on .r
 #bottom{position:relative;width:100%;display:grid;place-items:center;height:80px}
 #shutter{width:78px;height:78px;border:3px solid white;padding:4px;border-radius:50%;background:#0003}#shutter:after{content:'';display:block;width:100%;height:100%;border-radius:50%;background:white}#shutter:active:after{transform:scale(.91)}
 #recent{position:absolute;left:6px;bottom:7px;width:50px;height:64px;background:#111b;border:1.5px solid white;border-radius:7px;box-shadow:0 2px 8px #0005}#recent img{width:100%;height:100%;object-fit:contain;display:block;border-radius:6px}#count{position:absolute;top:-7px;right:-8px;min-width:21px;padding:0 5px;border-radius:12px;color:#161616;background:#ffda4a;font-size:12px;font-weight:600;line-height:21px}
+#captureError{position:absolute;top:calc(env(safe-area-inset-top) + 70px);left:50%;transform:translateX(-50%);width:max-content;max-width:85vw;border-radius:14px;padding:10px 14px;background:#151515e6;color:white;font-size:14px;z-index:2;pointer-events:none}
 #fly{position:absolute;inset:0;pointer-events:none;z-index:1;opacity:0;object-fit:contain;transform-origin:top left}
 #review{position:absolute;inset:0;background:#101010;z-index:3;display:grid;place-items:center;grid-template-rows:minmax(0,1fr);padding:max(18px,env(safe-area-inset-top)) 16px calc(72px + env(safe-area-inset-bottom))}#review img{width:100%;height:100%;min-height:0;object-fit:contain}#back{position:absolute;bottom:max(18px,env(safe-area-inset-bottom));padding:12px 26px;background:#ffffff25;border-radius:24px}
 #sheet{position:absolute;inset:0;display:grid;place-content:center;background:#0006;padding:22px;z-index:5}
@@ -110,6 +112,7 @@ nav .round{width:50px;height:50px}nav button.on .round{color:#ffdc58}#auto.on .r
 <button id="auto" class="on"><span class="round"><svg viewBox="0 0 24 24"><path d="M3 8V5q0-2 2-2h3M16 3h3q2 0 2 2v3M3 16v3q0 2 2 2h3M16 21h3q2 0 2-2v-3"/><circle cx="12" cy="12" r="5"/></svg></span><span id="autoText">自动快门</span></button>
 </nav>
 <div id="bottom"><button id="recent" aria-label="查看最近一页" hidden><img alt=""><span id="count"></span></button><button aria-label="拍照" id="shutter" disabled></button></div></footer>
+<div id="captureError" role="alert" hidden></div>
 <img id="fly" alt=""><section id="review" hidden><img alt="最近一页"><button id="back">返回拍摄</button></section>
 <section id="sheet" hidden><article><strong>放弃扫描件？</strong><span id="question"></span><div><button id="keep">取消</button><button id="discard">放弃</button></div></article></section>
 <script>
@@ -187,22 +190,36 @@ function check(){
  frames++;
  if(frames>=6&&now-since>=850)capture(true);
 }
+function captureError(message){
+ const error=$('#captureError');error.textContent=message;error.hidden=false;
+}
 async function capture(automatic){
  if(paused()||video.readyState<2)return;
- busy=true;$('#shutter').disabled=true;
+ busy=true;$('#shutter').disabled=true;$('#captureError').hidden=true;
  const full=document.createElement('canvas');
+ let sending=false;
  try{
   drawVisible(full,4096);
   const points=mode==='hd' ? (locateDocument(full) ?? locate(full,small)) : locate(full,small);
   if(automatic&&(!points||!anchor||distance(points,anchor)>.025)){return}
   const jpeg=full.toDataURL('image/jpeg',.95).split(',')[1];if(!jpeg)throw Error();
   const filter=mode;
-  pages=await bridge.shot.postMessage({jpeg,points,mode:filter});latched=true;absent=0;
+  sending=true;
+  let count;
+  try{count=await bridge.shot.postMessage({jpeg,points,mode:filter})}catch{
+   // A lost reply need not mean the page was lost. Never resend it automatically.
+   count=await bridge.shotCount.postMessage(null);
+  }
+  if(count!==pages+1)throw Error();
+  pages=count;latched=true;absent=0;
   $('#count').textContent=pages;$('#done').hidden=$('#done').disabled=false;
-  try{showResult(full,points,filter)}catch{clearLast();$('#done').hidden=false}
-
- }catch{auto=false;$('#auto').classList.remove('on');$('#autoText').textContent='手动快门';}
- finally{full.width=full.height=1;busy=false;$('#shutter').disabled=!track;freeze(900)}
+  try{showResult(full,points,filter)}catch{
+   clearLast();$('#done').hidden=false;captureError('第 '+pages+' 页已收录，预览生成失败。');
+  }
+ }catch{
+  auto=false;$('#auto').classList.remove('on');$('#autoText').textContent='手动快门';
+  captureError(sending?'第 '+(pages+1)+' 页写入未确认，请核对后重拍。':'拍摄失败，请重新按快门。');
+ }finally{full.width=full.height=1;busy=false;$('#shutter').disabled=!track;freeze(900)}
 }
 async function start(){
  if(closed||document.hidden||stream||starting)return;
@@ -249,7 +266,7 @@ window.addEventListener('pagehide',release);document.addEventListener('visibilit
 window.openScanner=()=>{
  if(!closed)return;
  closed=false;pages=0;latched=false;absent=0;holdUntil=0;auto=true;selectMode(defaultMode);
- clearLast();$('#auto').classList.add('on');$('#count').textContent='';$('#autoText').textContent='自动快门';
+ clearLast();$('#captureError').hidden=true;$('#auto').classList.add('on');$('#count').textContent='';$('#autoText').textContent='自动快门';
  $('#done').disabled=$('#shutter').disabled=$('#torch').disabled=true;
  $('#sheet').hidden=$('#filters').hidden=true;edge.removeAttribute('points');
  requestAnimationFrame(start);

@@ -76,6 +76,14 @@ function cleanRim(pixels){
    }
    if(v>0&&v<=limit)ends[u]=v;
   }
+  // Preserve straight ink rules with two visible endpoints, even if they touch the paper edge.
+  for(let u=0;u<span;){
+   if(!ends[u]){u++;continue}
+   const first=u;
+   let min=ends[u],max=min;
+   while(u<span&&ends[u]){min=Math.min(min,ends[u]);max=Math.max(max,ends[u]);u++}
+   if(first>0&&u<span&&u-first>=span*.06&&max-min<=1&&min>=2)ends.fill(0,first,u);
+  }
   const radius=Math.max(3,Math.round(span*.009));
   const support=new Int32Array(span+1);
   for(let u=0;u<span;u++)support[u+1]=support[u]+(ends[u]?1:0);
@@ -371,7 +379,7 @@ const img=new Image(), source=document.createElement('canvas');
 const edits=${JSON.stringify(previous || { points: [[0,0],[1,0],[1,1],[0,1]], turns: 0, mode: 'color' })};
 const erasing=${erasing};
 if(!erasing)edits.crop='manual';
-let preview=false, drag=-1, ready=false, line=null, pointer=null;
+let preview=false, drag=-1, ready=false, line=null, pointer=null, grab=null;
 const loupe=$('#loupe');
 function drawLoupe(r,p){
  if(drag<0||preview||erasing||!ready||!r.width||!r.height){loupe.hidden=true;return}
@@ -430,16 +438,22 @@ main.onpointerdown=e=>{
  if(erasing&&ready){if(e.target!==display||!e.isPrimary)return;main.setPointerCapture(e.pointerId);line=[point(e)];edits.strokes.push(line);paint(display.getContext('2d'),[line],display.width,display.height);return}
  if(preview||!ready)return;const r=surface.getBoundingClientRect();let best=44;
  edits.points.forEach(([x,y],i)=>{const d=Math.hypot(e.clientX-r.left-x*r.width,e.clientY-r.top-y*r.height);if(d<best){best=d;drag=i}});
- if(drag>=0){pointer=e.pointerId;main.setPointerCapture(pointer);drawHandles()}
+ if(drag>=0){
+  const [x,y]=edits.points[drag];
+  grab={x:e.clientX-r.left-x*r.width,y:e.clientY-r.top-y*r.height};
+  pointer=e.pointerId;main.setPointerCapture(pointer);drawHandles();
+ }
 };
 main.onpointermove=e=>{
  if(erasing&&line&&e.isPrimary){const prev=line[line.length-1],next=point(e);line.push(next);paint(display.getContext('2d'),[[prev,next]],display.width,display.height);return}
- if(drag<0||pointer!==e.pointerId)return;const r=surface.getBoundingClientRect(),p=edits.points.slice();p[drag]=[clamp((e.clientX-r.left)/r.width,1),clamp((e.clientY-r.top)/r.height,1)];
+ if(drag<0||pointer!==e.pointerId||!grab)return;
+ const r=surface.getBoundingClientRect(),p=edits.points.slice();
+ p[drag]=[clamp((e.clientX-r.left-grab.x)/r.width,1),clamp((e.clientY-r.top-grab.y)/r.height,1)];
  if(valid(p)){edits.points=p;drawHandles()}
 };
 function endDrag(e){
  if(e&&pointer!==null&&e.pointerId!==pointer)return;
- pointer=null;line=null;drag=-1;loupe.hidden=true;drawHandles();
+ pointer=null;grab=null;line=null;drag=-1;loupe.hidden=true;drawHandles();
 }
 main.onpointerup=main.onpointercancel=main.onlostpointercapture=endDrag;
 window.addEventListener('blur',()=>endDrag());

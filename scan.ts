@@ -57,14 +57,26 @@ export async function recognize(page: Page): Promise<Page> {
   return { ...page, text, status: text ? 'ok' : 'empty' }
 }
 
-export function preparePage(image: UIImage, captured?: Data): Page {
+function pageFromJPEG(jpeg: Data, thumbnail = true): Page {
+  const image = decode(jpeg)
+  const size = Math.max(image.width, image.height) * image.scale
+  const working = thumbnail && size > 900 ? image.preparingThumbnail({ width: 900, height: 900 })?.toJPEGData(0.94) ?? jpeg : jpeg
+  return { id: String(++nextID), original: jpeg, working, result: jpeg, text: '', status: 'pending' }
+}
+
+export function preparePage(image: UIImage): Page {
   const size = Math.max(image.width, image.height) * image.scale
   const normalized = image.imageOrientation === 'up' ? image : image.preparingThumbnail({ width: size, height: size }) ?? image
-  const jpeg = captured ?? normalized.toJPEGData(0.98)
+  const jpeg = normalized.toJPEGData(0.98)
   if (!jpeg) throw new Error('无法转换照片，请换一张试试。')
-  decode(jpeg)
-  const working = size > 900 ? normalized.preparingThumbnail({ width: 900, height: 900 })?.toJPEGData(0.94) ?? jpeg : jpeg
-  return { id: String(++nextID), original: jpeg, working, result: jpeg, text: '', status: 'pending' }
+  return pageFromJPEG(jpeg)
+}
+
+export function prepareShot(jpeg: Data): Page {
+  try { return pageFromJPEG(jpeg) } catch {
+    // Retry from the accepted JPEG without any optional thumbnail work.
+    return pageFromJPEG(jpeg, false)
+  }
 }
 
 export function applyEdit(page: Page, jpeg: Data, edits?: Edits, before?: Data): Page {

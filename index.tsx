@@ -3,7 +3,7 @@ import {
   LazyVGrid, LazyHStack, Rectangle, ReorderableForEach, RoundedRectangle, ScrollView, Slider, Spacer, SVG, Text, TextField,
   VStack, WebView, ZStack, modifiers, useEffect, useObservable, useRef, useState
 } from 'scripting'
-import { applyEdit, clearDisplayCache, copyText, exportPDF, picture, preparePage, recognize } from './scan'
+import { applyEdit, clearDisplayCache, copyText, exportPDF, picture, preparePage, prepareShot, recognize } from './scan'
 import { captureDocuments, defaultScanMode, disposeCamera, type MountFinder } from './camera'
 import { detectStill } from './detect'
 import { closeRenderer, editorHTML, filterTitles, modes, modified, renderImages } from './editor'
@@ -28,14 +28,14 @@ const scannerMark = `<svg xmlns="http://www.w3.org/2000/svg" width="164" height=
   <path d="M40 75H124" stroke="#009A80" stroke-width="3.5" stroke-linecap="round"/>
 </svg>`
 
-function useOperation(showBusy = true) {
+function useOperation() {
   const [busy, setBusy] = useState(false)
   const lock = useRef(false)
 
   async function run(operation: () => Promise<unknown>) {
     if (lock.current) return
     lock.current = true
-    if (showBusy) setBusy(true)
+    setBusy(true)
 
     try {
       await operation()
@@ -43,7 +43,7 @@ function useOperation(showBusy = true) {
       await Dialog.alert({ title: '操作未完成', message: error instanceof Error ? error.message : String(error) })
     } finally {
       lock.current = false
-      if (showBusy) setBusy(false)
+      setBusy(false)
     }
   }
 
@@ -304,7 +304,7 @@ function Scanner() {
   const pages = store.value
   const setPages = (next: Page[]) => store.setValue(next)
   const [selectedID, setSelectedID] = useState<string | null>(null)
-  const { lock, run } = useOperation(false)
+  const { busy, lock, run } = useOperation()
   const index = Math.max(0, pages.findIndex(p => p.id === selectedID))
   const page = pages[index]
   const count = pages.length
@@ -351,9 +351,8 @@ function Scanner() {
   async function add(source: 'camera' | 'album') {
     endComparison()
     const next = [...pages]
-    let uncorrected = 0
-    async function append(image: UIImage, points?: number[][] | null, mode: Mode = source === 'camera' ? defaultScanMode : 'color', captured?: Data) {
-      const raw = preparePage(image, captured)
+    const uncorrected: number[] = []
+    async function append(raw: Page, points?: number[][] | null, mode: Mode = source === 'camera' ? defaultScanMode : 'color') {
       if (source === 'camera' && points === undefined) {
         try { points = await detectStill(raw.working) } catch { points = null }
       }
@@ -363,7 +362,7 @@ function Scanner() {
         if (points) { edits.points = points; edits.crop = 'auto' }
         else if (source === 'camera') edits.crop = 'checked'
         try { result = await processed(raw, edits) } catch {
-          uncorrected++
+          uncorrected.push(next.length + 1)
           result = raw
         }
       } else {
@@ -380,13 +379,20 @@ function Scanner() {
           modalPresentationStyle: 'fullScreen', swipeBackBehavior: 'disabled'
         })
       })
-      for (const shot of session.shots) {
-        const image = UIImage.fromData(shot.jpeg)
-        if (image) await append(image, shot.points, shot.mode, shot.jpeg)
+      const failed: number[] = []
+      for (let i = 0; i < session.shots.length; i++) {
+        const shot = session.shots[i]
+        try {
+          await append(prepareShot(shot.jpeg), shot.points, shot.mode)
+        } catch { failed.push(i + 1) }
       }
+      if (failed.length) await Dialog.alert({
+        title: '部分扫描页未能读取',
+        message: `本次拍摄共 ${session.shots.length} 页，第 ${failed.join('、')} 页未能导入，请补拍。`
+      })
       if (session.native) {
         const image = await Photos.takePhoto()
-        if (image) await append(image)
+        if (image) await append(preparePage(image))
       }
     } else {
       const items = await Photos.pick({ filter: PHPickerFilter.images(), limit: 0 })
@@ -395,21 +401,26 @@ function Scanner() {
         try {
           const image = await items[i].uiImage()
           if (!image) skipped.push(i + 1)
-          else await append(image)
+          else await append(preparePage(image))
         } catch { skipped.push(i + 1) }
       }
       if (skipped.length) await Dialog.alert({
         title: '部分照片未导入', message: `所选照片中第 ${skipped.join('、')} 张无法读取，请检查后重新添加。`
       })
     }
-    if (uncorrected) await Dialog.alert({ title: '图片处理失败', message: `${uncorrected} 页保留原图。` })
+    if (uncorrected.length) await Dialog.alert({ title: '图片处理失败', message: `文稿第 ${uncorrected.join('、')} 页已保留原图。` })
   }
 
-  function select(id: string | number | null) {
-    if (typeof id !== 'string' || lock.current || !store.value.some(p => p.id === id)) return
+  // A swipe already in flight can settle after the pager is locked. Follow the actual visible page.
+  function syncVisiblePage(id: string | number | null) {
+    if (typeof id !== 'string' || !store.value.some(p => p.id === id)) return
     if (id === selectedID) return
     endComparison()
     setSelectedID(id)
+  }
+
+  function select(id: string | undefined) {
+    if (!lock.current && id) syncVisiblePage(id)
   }
 
   async function orderPages() {
@@ -554,8 +565,8 @@ function Scanner() {
           </VStack>
         </VStack> : null}
         {page ? <VStack padding={{ horizontal: 4, vertical: 8 }} spacing={4} background={<RoundedRectangle cornerRadius={22} fill={card} />}>
-          <ScrollView axes="horizontal" scrollIndicator="hidden" scrollTargetBehavior="paging" scrollDisabled={viewer.zoom > 1}
-            scrollPosition={{ value: page.id, anchor: 'center', onChanged: select }}
+          <ScrollView axes="horizontal" scrollIndicator="hidden" scrollTargetBehavior="paging" scrollDisabled={busy || viewer.zoom > 1}
+            scrollPosition={{ value: page.id, anchor: 'center', onChanged: syncVisiblePage }}
             frame={{ height: previewHeight }}>
             <LazyHStack spacing={0} scrollTargetLayout>
               {pages.map(item => <VStack key={item.id} spacing={0} frame={{ height: previewHeight }}

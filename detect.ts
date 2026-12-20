@@ -1,5 +1,33 @@
 // The same detector runs on viewfinder frames and full stills from the system camera.
 export const detector = `
+// A printed frame has a dark band with similar paper on both sides. A real
+// sheet edge normally keeps its contrast farther out into the background.
+function printedFrame(gray,w,h,p){
+ let printed=0;
+ const depth=Math.max(12,Math.round(Math.min(w,h)*.085));
+ for(let i=0;i<4;i++){
+  const [x0,y0]=p[i],[x1,y1]=p[(i+1)%4],len=Math.hypot(x1-x0,y1-y0);
+  const nx=(y0-y1)/len,ny=(x1-x0)/len;
+  let lines=0;
+  for(let n=1;n<=16;n++){
+   const x=x0+(x1-x0)*n/17,y=y0+(y1-y0)*n/17;
+   function read(d){const u=Math.round(x+nx*d),v=Math.round(y+ny*d);return u<0||u>=w||v<0||v>=h?-1:gray[v*w+u]}
+   const inside=Math.max(read(3),read(6));
+   if(inside<85)continue;
+   let low=255;
+   for(let d=1;d<=4;d++){const v=read(-d);if(v>=0)low=Math.min(low,v)}
+   if(inside-low<18)continue;
+   let same=0,valid=0;
+   for(let d=5;d<=depth;d+=2){
+    const v=read(-d);if(v<0)break;
+    valid++;if(Math.abs(v-inside)<=Math.max(14,inside*.105)&&v-low>16)same++;
+   }
+   if(valid>=3&&same>=Math.max(3,valid*.36))lines++;
+  }
+  if(lines>=9&&++printed>=2)return true;
+ }
+ return false;
+}
 function paperCorners(input,w,h,allowPartial=false){
  const count=w*h,gray=new Uint8Array(count),hist=new Uint32Array(256);
  let total=0;
@@ -57,7 +85,7 @@ function paperCorners(input,w,h,allowPartial=false){
    }
    quality+=strong/seen;
   }
-  return area*(quality/4);
+  return printedFrame(gray,w,h,p)?0:area*(quality/4);
  }
  let best=0,result=null;
  const queue=new Int32Array(count),visited=new Uint8Array(count);
@@ -146,7 +174,7 @@ function documentEdges(input,w,h){
  }
  const p=[intersection(top,left),intersection(top,right),intersection(bottom,right),intersection(bottom,left)];
  if(!p.every(([x,y],i)=>{const [a,b]=p[(i+1)%4],[u,v]=p[(i+2)%4];return (a-x)*(v-b)-(b-y)*(u-a)>.20}))return null;
- return p;
+ return printedFrame(luma,w,h,p.map(([x,y])=>[x*(w-1),y*(h-1)]))?null:p;
 }
 function locateDocument(input){
  const w=input.naturalWidth||input.width,h=input.naturalHeight||input.height;
