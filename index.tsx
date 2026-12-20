@@ -781,7 +781,8 @@ function Scanner() {
               {page.edits?.mode === 'erase'
                 ? <Button buttonStyle="plain" action={() => run(() => startCrop(true))}>
                   <VStack frame={pageActionFrame} contentShape={{ type: 'rect' }}>
-                    <Image systemName="eraser" font={17} foregroundStyle="primary" accessibilityLabel="手动擦除" />
+                    <Image systemName="eraser" font={17} frame={pageIconFrame} foregroundStyle="primary"
+                      accessibilityLabel="手动擦除" background={<Circle fill={tile} />} />
                   </VStack>
                 </Button>
                 : <FilterStrength key={`${page.id}:${page.edits?.mode}`} page={page} choose={filter} busy={busy} />}

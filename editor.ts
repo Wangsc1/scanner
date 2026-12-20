@@ -936,10 +936,12 @@ const clamp=(n,m)=>Math.max(0,Math.min(n,m));
 function valid(p){
  return p.every(([x,y],i)=>{const [a,b]=p[(i+1)%4],[u,v]=p[(i+2)%4];return (a-x)*(v-b)-(b-y)*(u-a)>.002 && Math.hypot(a-x,b-y)>.025});
 }
+function fitScale(image){
+ return Math.max(.01,Math.min(main.clientWidth/image.width,main.clientHeight/image.height));
+}
 function size(){
- const margin=erasing?38:0;
- const k=Math.max(.01,Math.min((main.clientWidth-margin)/display.width,(main.clientHeight-margin)/display.height));
- surface.style.width=display.width*k+'px';surface.style.height=display.height*k+'px';drawHandles();
+ const image=erasing?source:display,k=fitScale(image);
+ surface.style.width=image.width*k+'px';surface.style.height=image.height*k+'px';drawHandles();
 }
 function drawHandles(){
  if(!ready||preview||erasing){handles.style.display='none';loupe.hidden=true;return}
@@ -1021,7 +1023,7 @@ export function editorHTML(base64: string, previous?: Edits, erasing = false) {
 *{box-sizing:border-box;-webkit-user-select:none;-webkit-touch-callout:none}body{margin:0;height:100dvh;font:15px -apple-system,sans-serif;display:flex;flex-direction:column;gap:10px;padding:12px 12px max(14px,env(safe-area-inset-bottom))}footer{display:flex;gap:8px}button{color:inherit;font:inherit;padding:10px 6px;border:0;border-radius:12px;flex:1;white-space:nowrap}button:active{opacity:.7}main{position:relative;min-height:100px;flex:1;display:grid;place-items:center;touch-action:none}#surface{position:absolute;touch-action:none}canvas{width:100%;height:100%;display:block}#handles{position:absolute;inset:0;width:100%;height:100%;overflow:visible}#stage{position:fixed;inset:0;display:grid;place-items:center;z-index:5}[hidden]{display:none!important}@media(max-height:450px){body{gap:4px;padding:4px 12px}button{padding:5px}}
 html,body{overflow:hidden;overscroll-behavior:none}
 body.crop,body.erase{position:fixed;inset:0;touch-action:none}
-body.crop,body.erase{color-scheme:light dark;background:#f2f2f7;color:#1c1c1e;padding:12px 16px max(16px,env(safe-area-inset-bottom))}
+body.crop,body.erase{color-scheme:light dark;background:#f2f2f7;color:#1c1c1e;padding:0 0 max(12px,env(safe-area-inset-bottom))}
 main,#stage{background:inherit}
 footer button{box-shadow:inset 0 0 0 .5px #3c3c4319,0 3px 9px #0000000b}
 #loupe{position:fixed;pointer-events:none;z-index:4;border-radius:50%;box-shadow:0 0 0 2px #fff,0 0 0 3px #0002,0 5px 16px #0003}
@@ -1032,8 +1034,7 @@ button{background:white;font-size:16px;font-weight:500;min-height:46px;border-ra
 #toggle svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
 #apply{background:#007567;color:white}
 @media(prefers-color-scheme:dark){body.crop,body.erase{background:#000;color:#fff}button{background:#1c1c1e}footer button{box-shadow:inset 0 0 0 .5px #ffffff1c}#toggle{color:#67e2c6}#apply{background:#006e62}}
-body.crop{padding:0 0 max(12px,env(safe-area-inset-bottom))}
-.crop footer{padding:0 16px}
+footer{padding:0 16px}
 .crop #handles path{fill:#0004}
 </style></head><body class="${erasing ? 'erase' : 'crop'}">
 <main><div id="surface"><canvas id="display"></canvas><svg id="handles"></svg></div></main>
@@ -1062,7 +1063,9 @@ ${kernel}
 function render(){
  if(!ready)return;
  if(erasing){
-  const k=Math.min(1,1000/Math.max(source.width,source.height));display.width=Math.max(1,Math.round(source.width*k));display.height=Math.max(1,Math.round(source.height*k));
+  const longest=Math.max(source.width,source.height);
+  const k=Math.min(1,2048/longest,Math.max(1000/longest,fitScale(source)*devicePixelRatio));
+  display.width=Math.max(1,Math.round(source.width*k));display.height=Math.max(1,Math.round(source.height*k));
   const c=display.getContext('2d'),w=display.width,h=display.height;c.drawImage(source,0,0,w,h);
   const img=c.getImageData(0,0,w,h);enhance(img.data,w,h,'erase',.65);c.putImageData(img,0,0);paint(c,edits.strokes,w,h);size();return;
  }
