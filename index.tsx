@@ -1,5 +1,5 @@
 import {
-  Button, Circle, Divider, Form, GeometryReader, HStack, Image, MagnifyGesture, Navigation, NavigationStack, Script, Section,
+  Button, Circle, Divider, Form, GeometryReader, HStack, Image, MagnifyGesture, Menu, Navigation, NavigationStack, Script, Section,
   LazyVGrid, LazyHStack, ReorderableForEach, RoundedRectangle, ScrollView, Slider, Spacer, SVG, Text, TextField,
   VStack, WebView, ZStack, modifiers, useEffect, useObservable, useRef, useState
 } from 'scripting'
@@ -504,12 +504,11 @@ function Scanner() {
         ...(page ? { primaryAction: <Button action={() => run(() => exportPDF(store.value, 'share'))}><Image systemName="square.and.arrow.up" /></Button> } : {})
       }} background={canvas} tint={accent}>
       <VStack padding={{ horizontal: 14, top: page ? 10 : 42, bottom: 18 }} spacing={12}>
-        <VStack padding={page ? 0 : 20} spacing={page ? 10 : 26}
-          background={<RoundedRectangle cornerRadius={24} fill={page ? canvas : card} />}>
-          {!page ? <VStack spacing={20} padding={{ top: 20, bottom: 8 }} frame={{ maxWidth: 'infinity' }}>
+        {!page ? <VStack padding={20} spacing={26} background={<RoundedRectangle cornerRadius={24} fill={card} />}>
+          <VStack spacing={20} padding={{ top: 20, bottom: 8 }} frame={{ maxWidth: 'infinity' }}>
             <SVG code={scannerMark} resizable frame={{ width: 164, height: 144 }} />
             <Text font={21} fontWeight="semibold">扫描纸质文件</Text>
-          </VStack> : null}
+          </VStack>
           <VStack frame={{ height: 46 }}>
             <GeometryReader>{({ size }: { size: Size }) => {
               const width = Math.max(0, (size.width - 10) / 2)
@@ -519,7 +518,7 @@ function Scanner() {
                 <Button buttonStyle="plain" frame={frame} action={() => run(() => add('camera'))}>
                   <Text font={compact ? 15 : 16} fontWeight="semibold" foregroundStyle="white" lineLimit={1}
                     frame={frame} contentShape={{ type: 'rect' }}
-                    background={<RoundedRectangle cornerRadius={15} fill={actionFill} />}>{count ? '继续拍照' : '拍照扫描'}</Text>
+                    background={<RoundedRectangle cornerRadius={15} fill={actionFill} />}>拍照扫描</Text>
                 </Button>
                 <Button buttonStyle="plain" frame={frame} action={() => run(() => add('album'))}>
                   <HStack spacing={6} frame={frame} contentShape={{ type: 'rect' }}
@@ -531,7 +530,7 @@ function Scanner() {
               </HStack>
             }}</GeometryReader>
           </VStack>
-        </VStack>
+        </VStack> : null}
         {page ? <VStack padding={{ horizontal: 8, vertical: 14 }} spacing={8} background={<RoundedRectangle cornerRadius={22} fill={card} />}>
           <ScrollView axes="horizontal" scrollIndicator="hidden" scrollTargetBehavior="paging"
             scrollPosition={{ value: page.id, anchor: 'center', onChanged: select }}
@@ -596,26 +595,34 @@ function Scanner() {
           <Divider />
           <VStack frame={{ height: 54 }}>
             <GeometryReader>{({ size }: { size: Size }) => {
-              const frame = { width: Math.max(0, size.width / 4), height: 54, alignment: 'center' as const }
+              const frame = { width: Math.max(0, size.width / 5), height: 54, alignment: 'center' as const }
+              const toolFont = frame.width < 60 ? 11 : 12
               return <HStack spacing={0}>
+                <Menu frame={frame} label={<VStack spacing={6} frame={frame} foregroundStyle="primary" contentShape={{ type: 'rect' }}>
+                  <Image systemName="photo.on.rectangle" font={20} frame={{ height: 24 }} />
+                  <Text font={toolFont} fontWeight="medium" lineLimit={1}>继续导入</Text>
+                </VStack>}>
+                  <Button title="继续拍照" systemImage="camera" action={() => run(() => add('camera'))} />
+                  <Button title="导入图片" systemImage="photo.on.rectangle" action={() => run(() => add('album'))} />
+                </Menu>
                 <Button buttonStyle="plain" frame={frame} action={() => run(() => apply(modified(page.edits, 'rotate')))}>
                   <VStack spacing={6} frame={frame} contentShape={{ type: 'rect' }}>
-                    <Image systemName="rotate.right" font={20} frame={{ height: 24 }} /><Text font={12} fontWeight="medium" lineLimit={1}>旋转 90°</Text>
+                    <Image systemName="rotate.right" font={20} frame={{ height: 24 }} /><Text font={toolFont} fontWeight="medium" lineLimit={1}>旋转 90°</Text>
                   </VStack>
                 </Button>
                 <Button buttonStyle="plain" frame={frame} action={() => run(startCrop)}>
                   <VStack spacing={6} frame={frame} contentShape={{ type: 'rect' }}>
-                    <Image systemName="crop" font={20} frame={{ height: 24 }} /><Text font={12} fontWeight="medium" lineLimit={1}>四角校正</Text>
+                    <Image systemName="crop" font={20} frame={{ height: 24 }} /><Text font={toolFont} fontWeight="medium" lineLimit={1}>四角校正</Text>
                   </VStack>
                 </Button>
                 <Button buttonStyle="plain" frame={frame} disabled={!page.edits} action={() => run(() => apply())}>
                   <VStack spacing={6} frame={frame} contentShape={{ type: 'rect' }}>
-                    <Image systemName="arrow.uturn.backward" font={20} frame={{ height: 24 }} /><Text font={12} fontWeight="medium" lineLimit={1}>还原原图</Text>
+                    <Image systemName="arrow.uturn.backward" font={20} frame={{ height: 24 }} /><Text font={toolFont} fontWeight="medium" lineLimit={1}>还原原图</Text>
                   </VStack>
                 </Button>
                 <Button buttonStyle="plain" frame={frame} action={() => run(showText)}>
                   <VStack spacing={6} frame={frame} contentShape={{ type: 'rect' }}>
-                    <Image systemName="text.viewfinder" foregroundStyle={accent} font={20} frame={{ height: 24 }} /><Text font={12} fontWeight="medium" lineLimit={1}>文字识别</Text>
+                    <Image systemName="text.viewfinder" foregroundStyle={accent} font={20} frame={{ height: 24 }} /><Text font={toolFont} fontWeight="medium" lineLimit={1}>文字识别</Text>
                   </VStack>
                 </Button>
               </HStack>
