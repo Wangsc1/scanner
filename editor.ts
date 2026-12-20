@@ -22,7 +22,9 @@ function orient(){
  const ratio=Math.min(1,4096/Math.max(img.naturalWidth,img.naturalHeight),Math.sqrt(12582912/(img.naturalWidth*img.naturalHeight)));
  const w=Math.max(1,Math.round(img.naturalWidth*ratio)),h=Math.max(1,Math.round(img.naturalHeight*ratio)),t=edits.turns;
  source.width=t%2?h:w;source.height=t%2?w:h;
- const c=source.getContext('2d',{willReadFrequently:true});c.translate(source.width/2,source.height/2);c.rotate(t*Math.PI/2);c.drawImage(img,-w/2,-h/2);
+ const c=source.getContext('2d',{willReadFrequently:true});
+ c.translate(source.width/2,source.height/2);c.rotate(t*Math.PI/2);
+ c.imageSmoothingQuality='high';c.drawImage(img,-w/2,-h/2,w,h);
 }
 function straightFrame(w,h){
  const corners=edits.points;
@@ -259,7 +261,7 @@ ${kernel}
 img.src='data:image/jpeg;base64,'+base64;
 await img.decode();orient();
 const shared=filters.length>1?geometry(limit):null;
-return filters.map(mode=>{
+return filters.map((mode,index)=>{
  edits.mode=mode;
  const manual=mode==='erase' && edits.strokes?.length;
  let pixels;
@@ -271,7 +273,7 @@ return filters.map(mode=>{
  }else if(mode==='color'){
   pixels=shared;
  }else{
-  pixels=new ImageData(new Uint8ClampedArray(shared.data),shared.width,shared.height);
+  pixels=index===filters.length-1 ? shared : new ImageData(new Uint8ClampedArray(shared.data),shared.width,shared.height);
   enhance(pixels.data,pixels.width,pixels.height,mode,edits.strength??.65);
  }
  if(out.width!==pixels.width||out.height!==pixels.height){out.width=pixels.width;out.height=pixels.height}
@@ -281,7 +283,7 @@ return filters.map(mode=>{
  return jpeg;
 });`
 
-// Only retain recent work-size results for the current page; never cache large output here.
+// Bound the extra compressed results for repeated filter changes on one page.
 let recent: { source: Data, entries: Map<string, Data[]> } | undefined
 let renderer: WebViewController | undefined
 let loaded: Promise<boolean> | undefined
@@ -293,8 +295,13 @@ export function closeRenderer() {
   loaded = undefined
 }
 
-export async function renderImages(source: Data, edits: Edits, target: 'full' | 'preview' | 'samples' = 'full') {
-  const key = target === 'preview' ? JSON.stringify(edits) : ''
+export async function renderImages(source: Data, edits: Edits, target: 'full' | 'display' | 'samples' = 'full') {
+  const display = target === 'display'
+  const key = display ? JSON.stringify(edits) : ''
+  const transformed = edits.turns !== 0 || edits.points.some(([x, y], i) =>
+    Math.abs(x - (i === 1 || i === 2 ? 1 : 0)) > 1e-6 || Math.abs(y - (i >= 2 ? 1 : 0)) > 1e-6)
+  if (display && !transformed && edits.mode === 'color') return [source]
+  const needsBase = display && edits.mode !== 'color' && transformed
   if (key) {
     if (recent?.source !== source) recent = { source, entries: new Map() }
     const cached = recent.entries.get(key)
@@ -309,18 +316,26 @@ export async function renderImages(source: Data, edits: Edits, target: 'full' | 
     if (!await loaded) throw new Error('图像处理器初始化失败。')
     const encoded = await web.callAsyncJavaScript<string[]>(processImage, {
       base64: source.toBase64String(), edits,
-      filters: target === 'samples' ? [...modes] : target === 'preview' && edits.mode !== 'color' ? [edits.mode, 'color'] : [edits.mode],
-      limit: target === 'samples' ? 132 : target === 'preview' ? 900 : 4096
+      filters: target === 'samples' ? [...modes] : needsBase ? ['color', edits.mode] : [edits.mode],
+      limit: target === 'samples' ? 132 : 4096
     })
     const result = encoded.map(s => {
       const image = Data.fromBase64String(s)
       if (!image) throw new Error('无法读取处理后的图片。')
       return image
     })
+    if (needsBase) result.reverse()
+    if (display && !transformed && edits.mode !== 'color') result.push(source)
     if (key && recent?.source === source && result.length) {
       const entries = recent.entries
-      if (entries.size >= 4) entries.delete(entries.keys().next().value!)
       entries.set(key, result)
+      let total = 0
+      for (const pair of entries.values()) for (const file of pair) if (file !== source) total += file.size
+      while (entries.size > 3 || total > 12 * 1024 * 1024) {
+        const oldest = entries.keys().next().value!
+        for (const file of entries.get(oldest)!) if (file !== source) total -= file.size
+        entries.delete(oldest)
+      }
     }
     return result
   } catch (error) {

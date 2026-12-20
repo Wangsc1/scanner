@@ -3,7 +3,7 @@ import {
   LazyVGrid, LazyHStack, Rectangle, ReorderableForEach, RoundedRectangle, ScrollView, Slider, Spacer, SVG, Text, TextField,
   VStack, WebView, ZStack, modifiers, useEffect, useObservable, useRef, useState
 } from 'scripting'
-import { applyEdit, copyText, exportPDF, picture, preparePage, recognize } from './scan'
+import { applyEdit, clearDisplayCache, copyText, exportPDF, picture, preparePage, recognize } from './scan'
 import { captureDocuments, defaultScanMode, disposeCamera, type MountFinder } from './camera'
 import { detectStill } from './detect'
 import { closeRenderer, editorHTML, filterTitles, modes, modified, renderImages } from './editor'
@@ -119,26 +119,7 @@ function fitImage(image: UIImage, size: Size) {
 }
 
 function useMainImage(page: Page | undefined, comparing: boolean) {
-  const source = useRef<{ id: string, edits?: Edits } | null>(null)
-  const [loaded, setLoaded] = useState<UIImage | null>(null)
-  useEffect(() => {
-    source.current = null
-    setLoaded(null)
-    if (!page) return
-    let visible = true
-    const load = () => picture(page).then(image => {
-      if (!visible || !validImage(image)) return
-      source.current = { id: page.id, edits: page.edits }
-      setLoaded(image)
-    }).catch(() => {
-      if (visible) Dialog.alert({ title: '高清图片读取失败', message: '当前显示的是工作图，请重新处理该页。' })
-    })
-    const timer = setTimeout(load, page.edits ? 90 : 0)
-    return () => { visible = false; clearTimeout(timer) }
-  }, [page?.id, page?.edits])
-  const full = source.current
-  const high = !comparing && page && full && full.id === page.id && full.edits === page.edits ? loaded : null
-  const image = comparing && page?.comparison ? page.comparison : page?.preview
+  const image = page ? picture(page, comparing, true) : null
   const [{ zoom, offset }, setTransform] = useState({ zoom: 1, offset: { x: 0, y: 0 } })
   const baseZoom = useRef(1)
   const baseOffset = useRef({ x: 0, y: 0 })
@@ -185,7 +166,7 @@ function useMainImage(page: Page | undefined, comparing: boolean) {
         .onEnded(v => { resize(baseZoom.current * v.magnification, true); pinching.current = false })
     }
   }
-  return { high, zoom, offset, gestures }
+  return { image, zoom, offset, gestures }
 }
 
 function FilterStrip({ page, choose }: { page: Page, choose: (mode: Mode, strength?: number) => Promise<void> | undefined }) {
@@ -447,6 +428,7 @@ function Scanner() {
     if (!await Dialog.confirm({ title: `移除第 ${position + 1} 页？`, message: '本页和校对文字将从本次扫描中移除，不影响相册原图。', confirmLabel: '移除', cancelLabel: '取消' })) return
     endComparison()
     const next = current.filter(p => p.id !== id)
+    if (!next.length) { clearDisplayCache(); closeRenderer() }
     if (next.length < 2) setAllPages(false)
     setSelectedID(next[Math.min(position, next.length - 1)]?.id ?? null)
     setPages(next)
@@ -475,7 +457,7 @@ function Scanner() {
         edits = { ...edits, crop: 'checked' }
       }
     }
-    const [jpeg, before] = edits ? await renderImages(item.working, edits, 'preview') : [item.working]
+    const [jpeg, before] = edits ? await renderImages(item.original, edits, 'display') : [item.original]
     if (!jpeg) throw new Error('无法读取处理后的图片。')
     return applyEdit(item, jpeg, edits, before)
   }
@@ -580,25 +562,22 @@ function Scanner() {
                 containerRelativeFrame={{ axes: 'horizontal', count: 1, span: 1, spacing: 0 }}>
                 <GeometryReader>{({ size }: { size: Size }) => {
                   const current = item.id === page.id
-                  const image = comparing === item.id && validImage(item.comparison) ? item.comparison : item.preview
+                  const image = current && viewer.image ? viewer.image : picture(item)
                   const bounds = {
                     width: Number.isFinite(size.width) && size.width > 0 ? size.width : Math.max(1, Device.screen.width - 26),
                     height: Number.isFinite(size.height) && size.height > 0 ? size.height : previewHeight
                   }
                   const frame = fitImage(image, bounds)
-                  const high = current && validImage(viewer.high) ? viewer.high : null
                   const gestures = current ? viewer.gestures(bounds) : undefined
                   const zoomed = current && viewer.zoom > 1
                   // Keep gesture modifiers off the base image and its layout container.
                   const base = <Image image={image} resizable scaleToFit frame={frame}
                     shadow={{ color: 'rgba(0,0,0,0.12)', radius: 5, x: 0, y: 2 }} />
-                  const detail = high ? <Image image={high} resizable scaleToFit frame={frame} /> : null
                   return <VStack frame={{ ...bounds, alignment: 'center' }} clipped={zoomed}>
                     <ZStack alignment="topLeading" frame={frame}>
                       {zoomed ? <ZStack frame={frame} scaleEffect={viewer.zoom} offset={viewer.offset}>
-                        {base}{detail}
+                        {base}
                       </ZStack> : base}
-                      {zoomed ? null : detail}
                       {gestures ? <Rectangle fill="clear" frame={frame} contentShape={{ type: 'rect' }}
                         onTapGesture={gestures.onTapGesture} onDragGesture={gestures.onDragGesture}
                         simultaneousGesture={gestures.simultaneousGesture} /> : null}
@@ -693,6 +672,6 @@ function Scanner() {
 async function main() {
   try {
     await Navigation.present({ element: <Scanner />, modalPresentationStyle: 'fullScreen', swipeBackBehavior: 'disabled' })
-  } finally { disposeCamera(); closeRenderer(); Script.exit() }
+  } finally { disposeCamera(); clearDisplayCache(); closeRenderer(); Script.exit() }
 }
 main()

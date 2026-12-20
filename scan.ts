@@ -1,5 +1,4 @@
 import type { Edits } from './editor'
-import { renderImages } from './editor'
 import { imagePDF } from './pdf'
 
 let nextID = 0
@@ -9,47 +8,48 @@ export type Page = {
   original: Data
   edits?: Edits
   working: Data
-  preview: UIImage
-  comparison?: UIImage
+  result: Data
+  comparison?: Data
   text: string
   status: 'ok' | 'empty' | 'pending' | 'edited'
 }
 
-// A new immutable edits object invalidates the full-size cache without invalidating it on OCR or sorting.
-const fullImages = new WeakMap<Edits, Promise<Data>>()
+// Keep only a few decoded images alive. Each page retains its original and final JPEG.
+const decoded = new Map<Data, UIImage>()
+let visibleData: Data | undefined
 
-async function fullJPEG(page: Page) {
-  const edits = page.edits
-  let source = page.original
-  if (edits) {
-    let pending = fullImages.get(edits)
-    if (!pending) {
-      pending = renderImages(source, edits, 'full').then(images => images[0])
-      fullImages.set(edits, pending)
-    }
-    try { source = await pending } catch (error) {
-      fullImages.delete(edits)
-      throw error
-    }
-  }
-  if (!source) {
-    if (edits) fullImages.delete(edits)
-    throw new Error('高清图片生成失败。')
-  }
-  return source
+export function clearDisplayCache() {
+  visibleData = undefined
+  decoded.clear()
 }
 
-export async function picture(page: Page) {
-  const image = UIImage.fromData(await fullJPEG(page))
-  if (!image) {
-    if (page.edits) fullImages.delete(page.edits)
-    throw new Error('无法读取这一页，请重新添加照片。')
+function decode(data: Data) {
+  const cached = decoded.get(data)
+  if (cached) return cached
+  const image = UIImage.fromData(data)
+  if (!image || !Number.isFinite(image.width) || !Number.isFinite(image.height) || image.width <= 0 || image.height <= 0) {
+    throw new Error('无法读取高清图像。')
   }
+  if (decoded.size >= 3) {
+    for (const key of decoded.keys()) {
+      if (key === visibleData) continue
+      decoded.delete(key)
+      break
+    }
+  }
+  decoded.set(data, image)
+  return image
+}
+
+export function picture(page: Page, comparing = false, visible = false) {
+  const data = comparing && page.comparison ? page.comparison : page.result
+  const image = decode(data)
+  if (visible) visibleData = data
   return image
 }
 
 export async function recognize(page: Page): Promise<Page> {
-  const result = await Vision.recognizeText(await picture(page), {
+  const result = await Vision.recognizeText(picture(page), {
     recognitionLevel: 'accurate', recognitionLanguages: ['zh-Hans', 'en'],
     usesLanguageCorrection: true, minimumTextHeight: 0.008
   })
@@ -61,20 +61,19 @@ export function preparePage(image: UIImage, captured?: Data): Page {
   const size = Math.max(image.width, image.height) * image.scale
   const normalized = image.imageOrientation === 'up' ? image : image.preparingThumbnail({ width: size, height: size }) ?? image
   const jpeg = captured ?? normalized.toJPEGData(0.98)
-  const preview = normalized.preparingThumbnail({ width: 540, height: 540 })
-  if (!jpeg || !preview) throw new Error('无法转换照片，请换一张试试。')
+  if (!jpeg) throw new Error('无法转换照片，请换一张试试。')
+  decode(jpeg)
   const working = size > 900 ? normalized.preparingThumbnail({ width: 900, height: 900 })?.toJPEGData(0.94) ?? jpeg : jpeg
-  return { id: String(++nextID), original: jpeg, working, preview, text: '', status: 'pending' }
+  return { id: String(++nextID), original: jpeg, working, result: jpeg, text: '', status: 'pending' }
 }
 
 export function applyEdit(page: Page, jpeg: Data, edits?: Edits, before?: Data): Page {
-  const preview = UIImage.fromData(jpeg)?.preparingThumbnail({ width: 540, height: 540 })
-  if (!preview) throw new Error('处理后的图片无效，已保留原页面。')
+  decode(jpeg)
+  if (before) decode(before)
   const geometryChanged = edits && (edits.turns !== 0 || edits.points.some(([x, y], i) =>
     Math.abs(x - (i === 1 || i === 2 ? 1 : 0)) > 1e-6 || Math.abs(y - (i >= 2 ? 1 : 0)) > 1e-6))
-  const comparison = before ? UIImage.fromData(before) ?? undefined
-    : geometryChanged ? UIImage.fromData(page.working)?.preparingThumbnail({ width: 540, height: 540 }) ?? undefined : undefined
-  const next = { ...page, edits, preview, comparison }
+  const comparison = before ?? (geometryChanged ? page.original : undefined)
+  const next = { ...page, edits, result: jpeg, comparison }
   return page.status === 'edited' ? next : { ...next, text: '', status: 'pending' }
 }
 
@@ -85,7 +84,7 @@ export async function copyText(pages: Page[]) {
 }
 
 export async function makePDF(pages: Page[]) {
-  const data = await imagePDF(pages.length, i => fullJPEG(pages[i]))
+  const data = await imagePDF(pages.length, async i => pages[i].result)
   if (PDFDocument.fromData(data)?.pageCount !== pages.length) throw new Error('PDF 页数检查失败，未导出。')
   return data
 }
