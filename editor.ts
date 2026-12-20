@@ -174,10 +174,15 @@ export function editorHTML(base64: string, previous?: Edits, erasing = false) {
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
 <style>
-*{box-sizing:border-box;-webkit-user-select:none;-webkit-touch-callout:none}body{margin:0;height:100dvh;background:#10171e;color:#edf5fa;font:15px -apple-system,sans-serif;display:flex;flex-direction:column;gap:10px;padding:12px 12px max(14px,env(safe-area-inset-bottom))}footer{display:flex;gap:8px}button{background:#26333e;color:inherit;font:inherit;padding:10px 6px;border:0;border-radius:12px;flex:1;white-space:nowrap}#apply{background:#70e1ce;color:#0a302d}button:active{opacity:.7}main{position:relative;min-height:100px;flex:1;display:grid;place-items:center;touch-action:none}#surface{position:absolute;touch-action:none}canvas{width:100%;height:100%;display:block}svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}#stage{position:fixed;inset:0;display:grid;place-items:center;background:#10171ed9;z-index:5}[hidden]{display:none!important}@media(max-height:450px){body{gap:4px;padding:4px 12px}button{padding:5px}}
-</style></head><body>
+*{box-sizing:border-box;-webkit-user-select:none;-webkit-touch-callout:none}body{margin:0;height:100dvh;font:15px -apple-system,sans-serif;display:flex;flex-direction:column;gap:10px;padding:12px 12px max(14px,env(safe-area-inset-bottom))}footer{display:flex;gap:8px}button{color:inherit;font:inherit;padding:10px 6px;border:0;border-radius:12px;flex:1;white-space:nowrap}button:active{opacity:.7}main{position:relative;min-height:100px;flex:1;display:grid;place-items:center;touch-action:none}#surface{position:absolute;touch-action:none}canvas{width:100%;height:100%;display:block}svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}#stage{position:fixed;inset:0;display:grid;place-items:center;z-index:5}[hidden]{display:none!important}@media(max-height:450px){body{gap:4px;padding:4px 12px}button{padding:5px}}
+body.crop,body.erase{color-scheme:light dark;background:#f2f2f7;color:#1c1c1e;padding:12px 16px max(16px,env(safe-area-inset-bottom))}
+main,#stage{background:white;border-radius:20px}
+button{background:white;font-size:16px;font-weight:500;min-height:46px;border-radius:15px}
+#toggle{color:#007d70}#apply{background:#007d70;color:white}
+@media(prefers-color-scheme:dark){body.crop,body.erase{background:#000;color:#fff}main,#stage,button{background:#1c1c1e}#toggle{color:#59dfca}#apply{background:#006d62}}
+</style></head><body class="${erasing ? 'erase' : 'crop'}">
 <main><div id="surface"><canvas id="display"></canvas><svg id="handles"></svg></div></main>
-<footer><button id="cancel">取消</button><button id="toggle">预览</button><button id="apply">应用</button></footer>
+<footer>${erasing ? '<button id="cancel">取消</button>' : ''}<button id="toggle">预览</button>${erasing ? '<button id="apply">应用</button>' : ''}</footer>
 <div id="stage"></div>
 <script>
 'use strict';
@@ -231,12 +236,15 @@ function render(){
  size();
 }
 $('#toggle').onclick=()=>{if(erasing)edits.strokes.pop();else preview=!preview;render()};
-$('#cancel').onclick=()=>window.webkit.messageHandlers.cancel.postMessage(null);
-$('#apply').onclick=async()=>{
- stage.hidden=false;
- try{await window.webkit.messageHandlers.finish.postMessage(edits)}
- catch{stage.hidden=true}
-};
+window.getCropEdits=()=>ready&&valid(edits.points)?edits:null;
+if(erasing){
+ $('#cancel').onclick=()=>window.webkit.messageHandlers.cancel.postMessage(null);
+ $('#apply').onclick=async()=>{
+  stage.hidden=false;
+  try{await window.webkit.messageHandlers.finish.postMessage(edits)}
+  catch{stage.hidden=true}
+ };
+}
 // Some browsers suppress the synthesized click immediately after dragging a corner.
 for (const button of document.querySelectorAll('button')) {
  let start=null;
