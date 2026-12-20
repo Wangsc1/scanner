@@ -1,6 +1,6 @@
 import {
   Button, Circle, Divider, Form, GeometryReader, HStack, Image, MagnifyGesture, Menu, Navigation, NavigationStack, Script, Section,
-  LazyVGrid, LazyHStack, ReorderableForEach, RoundedRectangle, ScrollView, Slider, Spacer, SVG, Text, TextField,
+  LazyVGrid, LazyHStack, Rectangle, ReorderableForEach, RoundedRectangle, ScrollView, Slider, Spacer, SVG, Text, TextField,
   VStack, WebView, ZStack, modifiers, useEffect, useObservable, useRef, useState
 } from 'scripting'
 import { applyEdit, copyText, exportPDF, picture, preparePage, recognize } from './scan'
@@ -107,21 +107,38 @@ function TextRecognition({ pages, index, onChange }: {
 
 type Size = { width: number, height: number }
 
+function validImage(image: UIImage | null | undefined): image is UIImage {
+  return !!image && Number.isFinite(image.width) && image.width > 0 && Number.isFinite(image.height) && image.height > 0
+}
+
+function fitImage(image: UIImage, size: Size) {
+  const { width, height } = size
+  if (!validImage(image)) return { width, height }
+  const scale = Math.min(width / image.width, height / image.height)
+  return { width: Math.max(1, image.width * scale), height: Math.max(1, image.height * scale) }
+}
+
 function useMainImage(page: Page | undefined, comparing: boolean) {
-  const [full, setFull] = useState<{ id: string, edits?: Edits, image: UIImage } | null>(null)
+  const source = useRef<{ id: string, edits?: Edits } | null>(null)
+  const [loaded, setLoaded] = useState<UIImage | null>(null)
   useEffect(() => {
-    if (!page) { setFull(null); return }
+    source.current = null
+    setLoaded(null)
+    if (!page) return
     let visible = true
     const load = () => picture(page).then(image => {
-      if (visible) setFull({ id: page.id, edits: page.edits, image })
+      if (!visible || !validImage(image)) return
+      source.current = { id: page.id, edits: page.edits }
+      setLoaded(image)
     }).catch(() => {
       if (visible) Dialog.alert({ title: '高清图片读取失败', message: '当前显示的是工作图，请重新处理该页。' })
     })
     const timer = setTimeout(load, page.edits ? 90 : 0)
     return () => { visible = false; clearTimeout(timer) }
   }, [page?.id, page?.edits])
-  const image = comparing && page?.comparison ? page.comparison
-    : full && page?.id === full.id && page.edits === full.edits ? full.image : page?.preview
+  const full = source.current
+  const high = !comparing && page && full && full.id === page.id && full.edits === page.edits ? loaded : null
+  const image = comparing && page?.comparison ? page.comparison : page?.preview
   const [zoom, setZoom] = useState(1)
   const [offset, setOffset] = useState({ x: 0, y: 0 })
   const baseZoom = useRef(1)
@@ -142,11 +159,11 @@ function useMainImage(page: Page | undefined, comparing: boolean) {
 
   function drag(size: Size, shift: Size, ended: boolean) {
     if (!image || pinching.current || baseZoom.current === 1) return
-    const fit = Math.min(size.width / image.width, size.height / image.height) * baseZoom.current
+    const fitted = fitImage(image, size)
     const bound = (v: number, delta: number) => Math.sign(v) * Math.min(Math.abs(v), Math.max(0, delta / 2))
     const next = {
-      x: bound(baseOffset.current.x + shift.width, image.width * fit - size.width),
-      y: bound(baseOffset.current.y + shift.height, image.height * fit - size.height)
+      x: bound(baseOffset.current.x + shift.width, fitted.width * baseZoom.current - size.width),
+      y: bound(baseOffset.current.y + shift.height, fitted.height * baseZoom.current - size.height)
     }
     setOffset(next)
     if (ended) baseOffset.current = next
@@ -170,7 +187,7 @@ function useMainImage(page: Page | undefined, comparing: boolean) {
         .onEnded(v => { resize(baseZoom.current * v.magnification, true); pinching.current = false })
     }
   }
-  return { image, zoom, offset, gestures }
+  return { high, zoom, offset, gestures }
 }
 
 function FilterStrip({ page, choose }: { page: Page, choose: (mode: Mode, strength?: number) => Promise<void> | undefined }) {
@@ -561,14 +578,28 @@ function Scanner() {
                 containerRelativeFrame={{ axes: 'horizontal', count: 1, span: 1, spacing: 0 }}>
                 <GeometryReader>{({ size }: { size: Size }) => {
                   const current = item.id === page.id
-                  const image = current && viewer.image ? viewer.image : item.preview
-                  const scale = Math.min(size.width / image.width, size.height / image.height)
-                  return <VStack clipped frame={{ width: size.width, height: size.height, alignment: 'center' }}>
-                    <ZStack alignment="topLeading">
-                      <Image image={image} resizable scaleToFit frame={{ width: image.width * scale, height: image.height * scale }}
-                        shadow={{ color: 'rgba(0,0,0,0.12)', radius: 5, x: 0, y: 2 }}
-                        scaleEffect={current ? viewer.zoom : 1} offset={current ? viewer.offset : { x: 0, y: 0 }}
-                        {...(current ? viewer.gestures(size) : {})} />
+                  const image = comparing === item.id && validImage(item.comparison) ? item.comparison : item.preview
+                  const bounds = {
+                    width: Number.isFinite(size.width) && size.width > 0 ? size.width : Math.max(1, Device.screen.width - 26),
+                    height: Number.isFinite(size.height) && size.height > 0 ? size.height : previewHeight
+                  }
+                  const frame = fitImage(image, bounds)
+                  const high = current && validImage(viewer.high) ? viewer.high : null
+                  const gestures = current ? viewer.gestures(bounds) : undefined
+                  const zoomed = current && viewer.zoom > 1
+                  // Keep gesture modifiers off the base image and its layout container.
+                  const base = <Image image={image} resizable scaleToFit frame={frame}
+                    shadow={{ color: 'rgba(0,0,0,0.12)', radius: 5, x: 0, y: 2 }} />
+                  const detail = high ? <Image image={high} resizable scaleToFit frame={frame} /> : null
+                  return <VStack frame={{ ...bounds, alignment: 'center' }} clipped={zoomed}>
+                    <ZStack alignment="topLeading" frame={frame}>
+                      {zoomed ? <ZStack frame={frame} scaleEffect={viewer.zoom} offset={viewer.offset}>
+                        {base}{detail}
+                      </ZStack> : base}
+                      {zoomed ? null : detail}
+                      {gestures ? <Rectangle fill="clear" frame={frame} contentShape={{ type: 'rect' }}
+                        onTapGesture={gestures.onTapGesture} onDragGesture={gestures.onDragGesture}
+                        simultaneousGesture={gestures.simultaneousGesture} /> : null}
                       <Button buttonStyle="plain" action={() => run(() => removePage(item.id))}>
                         <VStack frame={{ width: 44, height: 44 }} contentShape={{ type: 'rect' }}>
                           <Image systemName="trash" font={16} foregroundStyle="white" frame={{ width: 30, height: 30 }}
@@ -584,7 +615,7 @@ function Scanner() {
           <HStack spacing={0}>
             <Text frame={{ width: 70 }}>{''}</Text>
             <Spacer />
-            <HStack spacing={3} background={<RoundedRectangle cornerRadius={16} fill={tile} />}>
+            <HStack spacing={3}>
               {count > 1 ? <Button buttonStyle="plain" disabled={index === 0} action={() => select(pages[index - 1]?.id)}>
                 <Image systemName="arrowtriangle.left.fill" font={11} foregroundStyle={accent} frame={{ width: 40, height: 36 }} />
               </Button> : null}
