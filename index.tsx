@@ -198,6 +198,17 @@ function hasStrength(mode?: Mode) {
   return mode === 'bright' || mode === 'sharp' || mode === 'shadow'
 }
 
+// Keep the full ring inside the tile, including at the scroll view's clipping edges.
+function filterBackground(selected: boolean) {
+  if (!selected) return <RoundedRectangle cornerRadius={12} fill={tile} stroke={cardStroke} />
+  const scale = Device.screen.scale || 1
+  const inset = Math.round(1.5 * scale) / scale
+  return <ZStack>
+    <RoundedRectangle cornerRadius={12} fill={accent} />
+    <RoundedRectangle cornerRadius={12 - inset} fill={softFill} padding={inset} />
+  </ZStack>
+}
+
 function FilterStrip({ page, choose }: { page: Page, choose: (mode: Mode, strength?: number) => Promise<void> | undefined }) {
   const [images, setImages] = useState<(UIImage | null)[]>([])
   const selected = page.edits?.mode ?? 'color'
@@ -228,8 +239,7 @@ function FilterStrip({ page, choose }: { page: Page, choose: (mode: Mode, streng
       <HStack spacing={8}>
         {modes.map((mode, i) => <Button key={mode} buttonStyle="plain" action={() => choose(mode)}>
           <VStack spacing={3} padding={{ vertical: 4 }} frame={{ width: 62, height: 58 }} contentShape={{ type: 'rect' }}
-            background={<RoundedRectangle cornerRadius={12} fill={selected === mode ? softFill : tile}
-              stroke={selected === mode ? selectionStroke : cardStroke} />}>
+            background={filterBackground(selected === mode)}>
             {images[i] ? <Image image={images[i]!} resizable scaleToFit frame={{ width: 54, height: 35 }} />
               : <Image systemName="photo" foregroundStyle={selected === mode ? accent : secondary} frame={{ height: 35 }} />}
             <Text font={11} lineLimit={1} fontWeight={selected === mode ? 'bold' : 'medium'} foregroundStyle={selected === mode ? accent : secondary}>{filterTitles[mode]}</Text>
