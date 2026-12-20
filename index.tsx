@@ -4,7 +4,7 @@ import {
   VStack, WebView, ZStack, modifiers, useEffect, useObservable, useRef, useState
 } from 'scripting'
 import { applyEdit, clearDisplayCache, copyText, exportPDF, picture, preparePage, prepareShot, recognize } from './scan'
-import { captureDocuments, defaultScanMode, disposeCamera, type MountFinder, type ReviewBar } from './camera'
+import { cameraLooks, captureDocuments, defaultScanMode, disposeCamera, type MountFinder, type ReviewBar } from './camera'
 import { detectStill } from './detect'
 import { closeRenderer, editorHTML, filterTitles, modes, modified, renderImages } from './editor'
 import type { Edits, Mode } from './editor'
@@ -260,33 +260,29 @@ function ReviewGlass({ web, bar, fallback }: { web: WebViewController, bar: Revi
     <Image systemName={icon} font={bar.compact ? 18 : 21} fontWeight="medium" />
     <Text font={11} fontWeight="medium" lineLimit={1}>{title}</Text>
   </VStack>
-  return <GeometryReader>{({ size, safeAreaInsets }: { size: Size, safeAreaInsets: { top: number, bottom: number, leading: number, trailing: number } }) => {
-    const fullHeight = Math.abs(size.height - bar.height) < 2
-    const top = fullHeight ? bar.top : safeAreaInsets.top + (bar.compact ? 4 : 6)
-    const bottom = fullHeight ? bar.bottom : safeAreaInsets.bottom + (bar.compact ? 4 : 8)
-    return <VStack spacing={0} tint={ink} frame={size} onAppear={() => send('ready')}>
-      <HStack padding={{ leading: 16 + safeAreaInsets.leading, trailing: 16 + safeAreaInsets.trailing, top }}>
-        <Button buttonStyle="glass" buttonBorderShape="circle" action={() => send('back')}>
-          <Image systemName={bar.adjusting ? 'xmark' : 'chevron.left'} font={21} fontWeight="medium" foregroundStyle={ink} frame={{ width: 26, height: 32 }} />
-        </Button>
-        <Spacer />
-        {bar.adjusting ? <Button buttonStyle="glassProminent" buttonBorderShape="circle" tint="#E5AE18" action={() => send('applyCorners')}>
-          <Image systemName="checkmark" font={21} fontWeight="semibold" foregroundStyle="white" frame={{ width: 26, height: 32 }} />
-        </Button> : null}
-      </HStack>
-      <Spacer minLength={0} />
-      {!bar.adjusting ? <HStack spacing={2} padding={{ horizontal: 10, vertical: 5 }} glassEffect>
-        <Button buttonStyle="plain" action={() => send('adjust')}>{tool('crop', '调整')}</Button>
-        <Menu label={tool('camera.filters', '滤镜')}>
-          {(['color', 'hd', 'gray', 'ink'] as const).map(mode => <Button key={mode} title={filterTitles[mode]}
-            systemImage={bar.mode === mode ? 'checkmark' : undefined} action={() => send(mode)} />)}
-        </Menu>
-        <Button buttonStyle="plain" action={() => send('rotate')}>{tool('rotate.left', '旋转')}</Button>
-        <Button buttonStyle="plain" action={() => send('remove')}>{tool('trash', '删除')}</Button>
-      </HStack> : null}
-      <Spacer minLength={0} frame={{ height: bottom }} />
-    </VStack>
-  }}</GeometryReader>
+  // The overlay is already in the native safe area. Only the camera view extends underneath it.
+  return <VStack spacing={0} tint={ink} onAppear={() => send('ready')}>
+    <HStack padding={{ horizontal: 16 }} frame={{ height: 44 }}>
+      <Button buttonStyle="glass" buttonBorderShape="circle" action={() => send('back')}>
+        <Image systemName={bar.adjusting ? 'xmark' : 'chevron.left'} font={21} fontWeight="medium" foregroundStyle={ink} frame={{ width: 30, height: 36 }} />
+      </Button>
+      <Spacer />
+      {bar.adjusting ? <Button buttonStyle="glassProminent" buttonBorderShape="circle" tint="#E5AE18" action={() => send('applyCorners')}>
+        <Image systemName="checkmark" font={21} fontWeight="semibold" foregroundStyle="white" frame={{ width: 30, height: 36 }} />
+      </Button> : <Button title="重拍" buttonStyle="glass" tint={ink} action={() => send('retake')} />}
+    </HStack>
+    <Spacer minLength={0} />
+    {!bar.adjusting ? <HStack spacing={2} padding={{ horizontal: 10, vertical: 5 }} glassEffect>
+      <Button buttonStyle="plain" action={() => send('adjust')}>{tool('crop', '调整')}</Button>
+      <Menu label={tool('camera.filters', '滤镜')}>
+        {cameraLooks.map(({ mode, title }) => <Button key={mode} title={title}
+          systemImage={bar.mode === mode ? 'checkmark' : undefined} action={() => send(mode)} />)}
+      </Menu>
+      <Button buttonStyle="plain" action={() => send('rotate')}>{tool('rotate.left', '旋转')}</Button>
+      <Button buttonStyle="plain" action={() => send('remove')}>{tool('trash', '删除')}</Button>
+    </HStack> : null}
+    <Spacer minLength={0} frame={{ height: bar.compact ? 4 : 8 }} />
+  </VStack>
 }
 
 function Viewfinder({ web, mount }: { web: WebViewController, mount: MountFinder }) {
