@@ -175,6 +175,8 @@ export function editorHTML(base64: string, previous?: Edits, erasing = false) {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
 <style>
 *{box-sizing:border-box;-webkit-user-select:none;-webkit-touch-callout:none}body{margin:0;height:100dvh;font:15px -apple-system,sans-serif;display:flex;flex-direction:column;gap:10px;padding:12px 12px max(14px,env(safe-area-inset-bottom))}footer{display:flex;gap:8px}button{color:inherit;font:inherit;padding:10px 6px;border:0;border-radius:12px;flex:1;white-space:nowrap}button:active{opacity:.7}main{position:relative;min-height:100px;flex:1;display:grid;place-items:center;touch-action:none}#surface{position:absolute;touch-action:none}canvas{width:100%;height:100%;display:block}svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}#stage{position:fixed;inset:0;display:grid;place-items:center;z-index:5}[hidden]{display:none!important}@media(max-height:450px){body{gap:4px;padding:4px 12px}button{padding:5px}}
+html,body{overflow:hidden;overscroll-behavior:none}
+body.crop{position:fixed;inset:0;touch-action:none}
 body.crop,body.erase{color-scheme:light dark;background:#f2f2f7;color:#1c1c1e;padding:12px 16px max(16px,env(safe-area-inset-bottom))}
 main,#stage{background:white;border-radius:20px}
 button{background:white;font-size:16px;font-weight:500;min-height:46px;border-radius:15px}

@@ -80,9 +80,9 @@ function TextRecognition({ pages, index, onChange }: {
     update(result)
   }
 
-  return <NavigationStack tint={accent}>
-    <Form tint={accent} navigationTitle="文字识别" navigationBarTitleDisplayMode="inline"
-      toolbar={{ confirmationAction: <Button title="完成" action={() => { if (!lock.current) dismiss() }} /> }}
+  return <NavigationStack tint={ink}>
+    <Form tint={ink} navigationTitle="文字识别" navigationBarTitleDisplayMode="inline"
+      toolbar={{ confirmationAction: <Button title="完成" tint={ink} foregroundStyle={ink} action={() => { if (!lock.current) dismiss() }} /> }}
       interactiveDismissDisabled={busy} scrollDismissesKeyboard="interactively">
       <Section header={<HStack spacing={6}>
         <Image systemName="doc.text" foregroundStyle={accent} />
@@ -93,7 +93,7 @@ function TextRecognition({ pages, index, onChange }: {
             if (lock.current) return
             update({ ...page, text, status: 'edited' })
           }} />
-        <HStack spacing={8} font="subheadline" padding={{ vertical: 6 }}>
+        <HStack spacing={8} tint={accent} font="subheadline" padding={{ vertical: 6 }}>
           <Button title="复制本页" buttonStyle="borderless" action={() => run(() => copyText([page]))} />
           <Spacer />
           <Button title="复制全文" buttonStyle="borderless" action={() => run(copyAll)} />
@@ -224,12 +224,12 @@ function CropSheet({ web, commit }: { web: WebViewController, commit: (edits: Ed
     commit(edits)
     dismiss()
   }
-  return <NavigationStack tint={accent}>
+  return <NavigationStack tint={ink}>
     <VStack navigationTitle="四角校正" navigationBarTitleDisplayMode="inline"
       toolbar={{
-        cancellationAction: <Button action={() => { if (!busy) dismiss() }}><Image systemName="xmark" /></Button>,
-        confirmationAction: <Button title="完成" action={() => run(finish)} />
-      }} interactiveDismissDisabled={busy}>
+        cancellationAction: <Button tint={ink} action={() => { if (!busy) dismiss() }}><Image systemName="xmark" foregroundStyle={ink} /></Button>,
+        confirmationAction: <Button title="完成" tint={ink} foregroundStyle={ink} action={() => run(finish)} />
+      }} interactiveDismissDisabled={true}>
       <WebView controller={web} frame={{ maxWidth: 'infinity', maxHeight: 'infinity' }} />
     </VStack>
   </NavigationStack>
@@ -470,7 +470,9 @@ function Scanner() {
   }
 
   async function startCrop(erase = false) {
-    const web = new WebViewController({ ephemeral: true })
+    const web = new WebViewController(erase ? { ephemeral: true } : {
+      ephemeral: true, settings: { isScrollEnabled: false, bounces: false }
+    })
     const result: { edits?: Edits } = {}
     try {
       if (erase) {
@@ -486,7 +488,7 @@ function Scanner() {
       } else {
         await Navigation.present({
           element: <CropSheet web={web} commit={edits => { result.edits = edits }} />,
-          modalPresentationStyle: 'pageSheet'
+          modalPresentationStyle: 'fullScreen', swipeBackBehavior: 'disabled'
         })
       }
     } finally { web.dispose() }
