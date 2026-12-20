@@ -46,62 +46,183 @@ function straightFrame(w,h){
  }
  return {a,b,d,e,g,t,x0,y0,width:rw+1,height:rh+1};
 }
-// Clean only runs connected to the outside of an observed paper edge. Do not
-// trim a fixed strip: a line of type or a stamp can be close to the margin.
-function cleanRim(pixels){
- const {data,width:w,height:h}=pixels;
- const lum=i=>(77*data[i]+150*data[i+1]+29*data[i+2])>>8;
- for(let side=0;side<4;side++){
-  const c=edits.points[side],d=edits.points[(side+1)%4],horizontal=side%2===0;
-  const axis=horizontal?1:0,outer=side===1||side===2?1:0;
-  if(c[axis]===outer&&d[axis]===outer)continue;
-  const span=horizontal?w:h,depth=horizontal?h:w,limit=Math.max(2,Math.min(64,Math.ceil(depth*.018)));
-  if(depth<limit*3||span<16)continue;
-  const step=[w,-1,-w,1][side]*4;
-  const start=[0,w-1,(h-1)*w,0][side]*4,along=horizontal?4:w*4;
-  const ends=new Int16Array(span),ref=new Int16Array(span);
-  for(let u=0;u<span;u++){
-   const origin=start+u*along;
-   let best=0;
-   for(let v=limit+1;v<limit*2+1;v+=2){
-    const i=origin+step*v,l=lum(i);
-    if(l>best){best=l;ref[u]=v}
-   }
-   if(best<78)continue;
-   const cutoff=best-Math.max(8,best*.085);
-   let v=0;
-   while(v<=limit&&lum(origin+step*v)<cutoff)v++;
-   if(!v&&lum(origin)<best-5&&lum(origin+2*step)<cutoff){
-    v=2;while(v<=limit&&lum(origin+step*v)<cutoff)v++;
-   }
-   if(v>0&&v<=limit)ends[u]=v;
+// Search on both sides of the provisional quadrilateral in source pixels.
+// A continuous boundary has support along the edge, not just at the corners.
+function sheetBoundary(src,w,h,frame,side,outputSize){
+ const {a,b,d,e,g,t,x0,y0,width,height}=frame;
+ const horizontal=side%2===0,span=horizontal?width:height,depth=horizontal?height:width;
+ const outer=side===1||side===2?1:0,sign=outer?-1:1;
+ const n=Math.min(440,Math.round(span/3)),radius=Math.min(190,Math.ceil(depth*.06));
+ if(n<36||radius<7)return null;
+ const bins=2*radius+1,range=Math.max(3,Math.round(radius*.09));
+ const back=new Int16Array(n*bins),strength=new Float32Array(n*bins),profile=new Int32Array(bins+6*range);
+ let row=new Float32Array(bins),next=new Float32Array(bins);
+ function diff(i,j){
+  if(i<0||j<0)return 0;
+  return (Math.abs(src[i]-src[j])+Math.abs(src[i+1]-src[j+1])+Math.abs(src[i+2]-src[j+2]))/3;
+ }
+ for(let k=0;k<n;k++){
+  const pos=(k+.5)/n;
+  for(let j=0;j<profile.length;j++){
+   const q=outer+sign*(j-radius-3*range)/depth,U=horizontal?pos:q,V=horizontal?q:pos;
+   const inv=1/(1+g*U+t*V),x=Math.round((a*U+b*V+x0)*inv),y=Math.round((d*U+e*V+y0)*inv);
+   profile[j]=x>=0&&x<w&&y>=0&&y<h?(y*w+x)*4:-1;
   }
-  // Preserve straight ink rules with two visible endpoints, even if they touch the paper edge.
-  for(let u=0;u<span;){
-   if(!ends[u]){u++;continue}
-   const first=u;
-   let min=ends[u],max=min;
-   while(u<span&&ends[u]){min=Math.min(min,ends[u]);max=Math.max(max,ends[u]);u++}
-   if(first>0&&u<span&&u-first>=span*.06&&max-min<=1&&min>=2)ends.fill(0,first,u);
+  // Estimate the local paper color from an interior strip, away from the seam.
+  const refs=[];
+  for(let z=radius*1.52|0;z<profile.length;z+=Math.max(1,radius>>4)){
+   const idx=profile[z];if(idx>=0)refs.push(idx);
   }
-  const radius=Math.max(3,Math.round(span*.009));
-  const support=new Int32Array(span+1);
-  for(let u=0;u<span;u++)support[u+1]=support[u]+(ends[u]?1:0);
-  for(let u=0;u<span;u++){
-   const stop=ends[u];if(!stop)continue;
-   const lo=Math.max(0,u-radius),hi=Math.min(span,u+radius+1);
-   if(support[hi]-support[lo]<(hi-lo)*.62)continue;
-   const wideLo=Math.max(0,u-5*radius),wideHi=Math.min(span,u+5*radius+1);
-   if(support[wideHi]-support[wideLo]<(wideHi-wideLo)*.32)continue;
-   const origin=start+u*along,sample=origin+ref[u]*step;
-   for(let v=0;v<stop;v++){
-    const i=origin+step*v;
-    const chroma=Math.max(data[i],data[i+1],data[i+2])-Math.min(data[i],data[i+1],data[i+2]);
-    if(chroma>55)continue;
-    data[i]=data[sample];data[i+1]=data[sample+1];data[i+2]=data[sample+2];
+  refs.sort((i,j)=>(src[i]+2*src[i+1]+src[i+2])-(src[j]+2*src[j+1]+src[j+2]));
+  const ref=refs.length?refs[Math.floor(refs.length*.73)]:-1;
+  // Dynamic programming balances a sustained color change against short gaps and abrupt jumps.
+  for(let j=0;j<bins;j++){
+   const i=j+3*range,lo=profile[i-range],hi=profile[i+range];
+   const near=diff(profile[i-1],profile[i+1]),far=diff(lo,hi);
+   const a1=lo<0?profile[i-1]:lo,b1=profile[i-3*range];
+   const outside=Math.min(diff(a1,ref),b1<0?255:diff(b1,ref));
+   const inside=Math.max(diff(profile[i+2],ref),diff(profile[i+Math.max(2,range>>1)],ref));
+   const edge=Math.min(near,outside*1.4,lo<0?near:far*1.4);
+   const value=ref<0||hi<0||inside>30?0:Math.min(42,edge)*Math.exp(-inside*.085);
+   strength[k*bins+j]=value;
+   let best=row[j],prev=j;
+   for(let z=Math.max(0,j-4);z<=Math.min(bins-1,j+4);z++){
+    const cost=row[z]-Math.abs(z-j)*8;
+    if(cost>best){best=cost;prev=z}
+   }
+   back[k*bins+j]=prev;
+   next[j]=best+value-Math.abs(j-radius)*7/radius;
+  }
+  const swap=row;row=next;next=swap;
+ }
+ let last=0;
+ for(let i=1;i<bins;i++)if(row[i]>row[last])last=i;
+ const path=new Float32Array(n),valid=new Uint8Array(n);
+ let count=0;
+ for(let k=n-1;k>=0;k--){
+  path[k]=last-radius;
+  if(strength[k*bins+last]>=8){valid[k]=1;count++}
+  last=back[k*bins+last];
+ }
+ if(count<n*.42)return null;
+ // A short interruption (ink, a shadow or a clipped corner) must not pull the seam into the page.
+ let first=-1;
+ for(let k=0;k<=n;k++){
+  if(k<n&&!valid[k])continue;
+  if(k-first>1){
+   const start=first<0?path[k]:path[first],end=k<n?path[k]:start;
+   for(let j=first+1;j<k;j++)path[j]=start+(end-start)*(j-first)/(k-first);
+  }
+  first=k;
+ }
+ // Fit a trend across the entire side. Short deviations bracketed by matching
+ // paper edges are more likely to be ink touching the margin than a fold.
+ const groups=16,step=n/groups,breaks=[];
+ for(let k=0;k<groups;k++){
+  const a=Math.round(k*step),b=Math.round((k+1)*step);
+  const window=Array.from(path.subarray(a,b)).sort((x,y)=>x-y);
+  breaks.push(window[window.length>>1]);
+ }
+ const cutoff=Math.max(2.5,depth*.0028);
+ for(let i=1;i<groups-1;i++){
+  for(let j=i+1;j<=Math.min(i+3,groups-1);j++){
+   const start=breaks[i-1],end=breaks[j],len=j-i+1,delta=(end-start)/len;
+   if(Math.abs(delta)>cutoff*1.7)continue;
+   if(i>=2&&Math.abs(start-breaks[i-2]-delta)>cutoff)continue;
+   if(j+1<groups&&Math.abs(breaks[j+1]-end-delta)>cutoff)continue;
+   const lo=Math.round((i-.5)*step),hi=Math.round((j+.5)*step);
+   for(let k=lo;k<hi;k++){
+    const line=start+delta*(k-lo)/step;
+    if(path[k]-line>2*cutoff)valid[k]=0;
    }
   }
  }
+ let prev=-1;
+ for(let k=0;k<n;k++){
+  if(!valid[k])continue;
+  if(prev>=0&&k-prev>1)for(let j=prev+1;j<k;j++)path[j]=path[prev]+(path[k]-path[prev])*(j-prev)/(k-prev);
+  prev=k;
+ }
+ const smoothed=new Float32Array(n),r=Math.max(4,Math.round(n*.018));
+ for(let i=0;i<n;i++){
+  let sx=0,sy=0,sxx=0,sxy=0,num=0;
+  for(let j=Math.max(0,i-r);j<=Math.min(n-1,i+r);j++){
+   const x=j-i,y=path[j];sx+=x;sy+=y;sxx+=x*x;sxy+=x*y;num++;
+  }
+  const det=num*sxx-sx*sx;
+  smoothed[i]=det>0?(sy*sxx-sx*sxy)/det:path[i];
+ }
+ const line=new Float32Array(outputSize);
+ for(let i=0;i<outputSize;i++){
+  const u=(i+.5)*n/outputSize-.5,l=Math.max(0,Math.min(n-2,Math.floor(u)));
+  const edge=smoothed[l]+(smoothed[l+1]-smoothed[l])*(u-l);
+  line[i]=sign*(edge+1.65)/depth;
+ }
+ return line;
+}
+// Adjacent curves move each other's endpoints. Register the four corners before
+// sampling the interior, so a curved side doesn't expose a wedge at the next edge.
+function registerEdges(lines){
+ function offset(side,t){
+  const line=lines[side];if(!line)return 0;
+  const last=line.length-1,k=Math.max(0,Math.min(last,t*last)),i=Math.min(last-1,Math.floor(k));
+  return line[i]+(k-i)*(line[i+1]-line[i]);
+ }
+ function corner(x,y){
+  let u=x,v=y;
+  for(let i=0;i<4;i++){u=x+offset(x?1:3,v);v=y+offset(y?2:0,u)}
+  return [u,v];
+ }
+ const a=corner(0,0),b=corner(1,0),c=corner(1,1),d=corner(0,1);
+ function remap(side,start,end){
+  const line=lines[side];if(!line)return null;
+  return line.map((_,i)=>offset(side,start+(end-start)*i/(line.length-1)));
+ }
+ return [remap(0,a[0],b[0]),remap(1,b[1],c[1]),remap(2,d[0],c[0]),remap(3,a[1],d[1])];
+}
+// Recheck actual source pixels where adjacent edges meet or the paper curls.
+// Only follow a region that is continuous with the exterior, not isolated ink.
+function verifySeams(src,w,h,frame,bounds){
+ const {a,b,d,e,g,t,x0,y0,width,height}=frame;
+ function sample(u,v){
+  const z=1+u*g+v*t,x=Math.round((a*u+b*v+x0)/z),y=Math.round((d*u+e*v+y0)/z);
+  return x<0||x>=w||y<0||y>=h?-1:4*(y*w+x);
+ }
+ function distance(i,j){return (Math.abs(src[i]-src[j])+Math.abs(src[i+1]-src[j+1])+Math.abs(src[i+2]-src[j+2]))/3}
+ return bounds.map((line,side)=>{
+  if(!line)return null;
+  const horizontal=side%2===0,sign=side===0||side===3?1:-1,end=line.length-1;
+  const depth=horizontal?height:width,limit=Math.min(32,Math.ceil(depth*.014));
+  const a=horizontal?bounds[3]:bounds[0],b=horizontal?bounds[1]:bounds[2];
+  const first=a?a[sign>0?0:a.length-1]:0,last=b?1+b[sign>0?0:b.length-1]:1;
+  const inset=new Uint8Array(line.length);
+  for(let k=0;k<=end;k++){
+   const pos=first+(last-first)*k/end,base=(sign>0?0:1)+line[k];
+   const at=n=>horizontal?sample(pos,base+sign*n/depth):sample(base+sign*n/depth,pos);
+   const outside=at(-6),near=at(-3),edge=at(0),inside=at(limit),beyond=at(limit+6);
+   if(outside<0||near<0||edge<0||inside<0||beyond<0)continue;
+   const gap=distance(outside,inside);
+   if(gap<32||distance(edge,outside)>gap*.56||distance(outside,near)>gap*.36)continue;
+   if(distance(outside,beyond)<gap*.56||src[inside+1]<src[outside+1]-35)continue;
+   for(let j=1;j<limit;j++){
+    const i=at(j);if(i<0)break;
+    if(distance(i,outside)<gap*.65)continue;
+    inset[k]=j+1;break;
+   }
+  }
+  const extra=new Float32Array(line.length);
+  for(let k=0;k<=end;k++){
+   if(!inset[k])continue;
+   let longest=0,hits=0;
+   for(let u=Math.max(k-3,0);u<=Math.min(k+3,end);u++)if(inset[u]){hits++;longest=Math.max(longest,inset[u])}
+   if(hits>=3)extra[k]=longest;
+  }
+  // Bound the change per sample to keep a local corner correction from kinking text lines.
+  const step=.24*(horizontal?width:height)/end;
+  for(let k=1;k<=end;k++)extra[k]=Math.max(extra[k],extra[k-1]-step);
+  for(let k=end-1;k>=0;k--)extra[k]=Math.max(extra[k],extra[k+1]-step);
+  return line.map((value,k)=>value+sign*extra[k]/depth);
+ });
 }
 function geometry(limit){
  const w=source.width,h=source.height,ctx=source.getContext('2d');
@@ -117,10 +238,17 @@ function geometry(limit){
  const W=Math.max(2,Math.round(width*k)),H=Math.max(2,Math.round(height*k));
  const src=ctx.getImageData(0,0,w,h).data,out=new ImageData(W,H),dst=out.data;
  const du=1/(W-1),dv=1/(H-1);
+ let bounds=[];
+ if(edits.crop==='auto'){
+  const edges=[0,1,2,3].map(i=>sheetBoundary(src,w,h,mapping,i,i%2?H:W));
+  bounds=verifySeams(src,w,h,mapping,registerEdges(edges));
+ }
+ const [top,right,bottom,left]=bounds;
  for(let y=0,i=0;y<H;y++){
-  const v=y*dv,xx=b*v+x0,yy=e*v+y0,z=t*v+1;
+  const v=y*dv,L=left?left[y]:0,R=right?right[y]:0;
   for(let x=0;x<W;x++,i+=4){
-   const u=x*du,inv=1/(g*u+z),X=(a*u+xx)*inv,Y=(d*u+yy)*inv;
+   const u=x*du,U=L+u*(1+R-L),V=v+(top?top[x]*(1-v):0)+(bottom?bottom[x]*v:0);
+   const inv=1/(g*U+t*V+1),X=(a*U+b*V+x0)*inv,Y=(d*U+e*V+y0)*inv;
    if(X<-.5||Y<-.5||X>w-.5||Y>h-.5){dst[i]=dst[i+1]=dst[i+2]=dst[i+3]=255;continue}
    const l=X|0,m=Y|0,fx=Math.max(0,X-l),fy=Math.max(0,Y-m),A=4*(m*w+l),B=A+(l<w-1?4:0),C=A+(m<h-1?4*w:0),D=C+B-A;
    const wa=(1-fx)*(1-fy),wb=fx*(1-fy),wc=(1-fx)*fy,wd=fx*fy;
@@ -128,7 +256,6 @@ function geometry(limit){
    dst[i+3]=255;
   }
  }
- if(edits.crop==='auto')cleanRim(out);
  return out;
 }
 function rectify(limit){

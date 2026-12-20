@@ -200,7 +200,7 @@ async function capture(automatic){
  let sending=false;
  try{
   drawVisible(full,4096);
-  const points=mode==='hd' ? (locateDocument(full) ?? locate(full,small)) : locate(full,small);
+  const points=locateDocument(full) ?? locate(full,small);
   if(automatic&&(!points||!anchor||distance(points,anchor)>.025)){return}
   const jpeg=full.toDataURL('image/jpeg',.95).split(',')[1];if(!jpeg)throw Error();
   const filter=mode;
