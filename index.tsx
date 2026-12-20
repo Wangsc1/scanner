@@ -10,6 +10,7 @@ import { closeRenderer, editorHTML, filterTitles, modes, modified, renderImages 
 import type { Edits, Mode } from './editor'
 import type { Page } from './scan'
 
+const ink = { light: '#000000', dark: '#FFFFFF' } as const
 const accent = { light: '#007D70', dark: '#59DFCA' } as const
 const actionFill = { light: '#007D70', dark: '#006D62' } as const
 const softFill = { light: '#E1F4EF', dark: '#143A35' } as const
@@ -234,7 +235,7 @@ function CropSheet({ web, commit }: { web: WebViewController, commit: (edits: Ed
   </NavigationStack>
 }
 
-const previewHeight = 352
+const previewHeight = Math.max(352, Math.min(500, Device.screen.height - 462))
 
 type OrderRow = { id: string, initial: number }
 
@@ -324,11 +325,11 @@ function Scanner() {
     setComparing((tap ? !held.wasOn : held.wasOn) ? held.id : null)
   }
 
-  const compareLabel = page ? <HStack spacing={4} frame={{ width: 70, height: 44 }}
-    background={<RoundedRectangle cornerRadius={12} fill={comparing === page.id ? actionFill : tile} />}
+  const compareLabel = page ? <HStack spacing={3} frame={{ width: 56, height: 30 }}
+    background={<RoundedRectangle cornerRadius={10} fill={comparing === page.id ? actionFill : tile} />}
     foregroundStyle={comparing === page.id ? 'white' : page.comparison ? 'primary' : 'secondary'}>
-    <Image systemName="rectangle.lefthalf.filled" font={15} />
-    <Text font="subheadline">{!page.comparison ? '原图' : comparing === page.id ? '返回' : '对比'}</Text>
+    <Image systemName="rectangle.lefthalf.filled" font={12} />
+    <Text font={12} fontWeight="medium" lineLimit={1}>{!page.comparison ? '原图' : comparing === page.id ? '返回' : '对比'}</Text>
   </HStack> : null
 
   const [allPages, setAllPages] = useState(false)
@@ -497,13 +498,13 @@ function Scanner() {
     if (!count || await Dialog.confirm({ title: '结束本次扫描？', message: '本次扫描不会自动存档。请先保存 PDF 或复制需要的文字。', confirmLabel: '结束', cancelLabel: '返回' })) dismiss()
   }
 
-  return <NavigationStack tint={accent}>
+  return <NavigationStack tint={ink}>
     <ScrollView navigationTitle="scanner" navigationBarTitleDisplayMode="inline"
       toolbar={{
-        cancellationAction: <Button action={close}><Image systemName="xmark" /></Button>,
-        ...(page ? { primaryAction: <Button action={() => run(() => exportPDF(store.value, 'share'))}><Image systemName="square.and.arrow.up" /></Button> } : {})
-      }} background={canvas} tint={accent}>
-      <VStack padding={{ horizontal: 14, top: page ? 10 : 42, bottom: 18 }} spacing={12}>
+        cancellationAction: <Button tint={ink} action={close}><Image foregroundStyle={ink} systemName="xmark" /></Button>,
+        ...(page ? { primaryAction: <Button tint={ink} action={() => run(() => exportPDF(store.value, 'share'))}><Image foregroundStyle={ink} systemName="square.and.arrow.up" /></Button> } : {})
+      }} background={canvas} tint={ink}>
+      <VStack padding={{ horizontal: 14, top: page ? 10 : 42, bottom: page ? 10 : 18 }} spacing={12}>
         {!page ? <VStack padding={20} spacing={26} background={<RoundedRectangle cornerRadius={24} fill={card} />}>
           <VStack spacing={20} padding={{ top: 20, bottom: 8 }} frame={{ maxWidth: 'infinity' }}>
             <SVG code={scannerMark} resizable frame={{ width: 164, height: 144 }} />
@@ -516,9 +517,11 @@ function Scanner() {
               const frame = { width, height: 46, alignment: 'center' as const }
               return <HStack spacing={10}>
                 <Button buttonStyle="plain" frame={frame} action={() => run(() => add('camera'))}>
-                  <Text font={compact ? 15 : 16} fontWeight="semibold" foregroundStyle="white" lineLimit={1}
-                    frame={frame} contentShape={{ type: 'rect' }}
-                    background={<RoundedRectangle cornerRadius={15} fill={actionFill} />}>拍照扫描</Text>
+                  <HStack spacing={6} frame={frame} contentShape={{ type: 'rect' }}
+                    foregroundStyle="white" background={<RoundedRectangle cornerRadius={15} fill={actionFill} />}>
+                    <Image systemName="camera" font={compact ? 14 : 16} />
+                    <Text font={compact ? 15 : 16} fontWeight="semibold" lineLimit={1}>拍照扫描</Text>
+                  </HStack>
                 </Button>
                 <Button buttonStyle="plain" frame={frame} action={() => run(() => add('album'))}>
                   <HStack spacing={6} frame={frame} contentShape={{ type: 'rect' }}
@@ -531,7 +534,7 @@ function Scanner() {
             }}</GeometryReader>
           </VStack>
         </VStack> : null}
-        {page ? <VStack padding={{ horizontal: 8, vertical: 14 }} spacing={8} background={<RoundedRectangle cornerRadius={22} fill={card} />}>
+        {page ? <VStack padding={{ horizontal: 6, vertical: 10 }} spacing={6} background={<RoundedRectangle cornerRadius={22} fill={card} />}>
           <ScrollView axes="horizontal" scrollIndicator="hidden" scrollTargetBehavior="paging"
             scrollPosition={{ value: page.id, anchor: 'center', onChanged: select }}
             frame={{ height: previewHeight }}>
@@ -577,7 +580,7 @@ function Scanner() {
               {compareLabel}
             </VStack> : <Button buttonStyle="plain" disabled={!page.comparison} action={() => {
               if (!lock.current) setComparing(comparing === page.id ? null : page.id)
-            }}>{compareLabel}</Button>}
+            }}><VStack frame={{ width: 70, height: 44 }} contentShape={{ type: 'rect' }}>{compareLabel}</VStack></Button>}
           </HStack>
         </VStack> : null}
         {page ? <VStack spacing={10} padding={{ horizontal: 12, vertical: 12 }} background={<RoundedRectangle cornerRadius={22} fill={card} />}>
@@ -597,13 +600,13 @@ function Scanner() {
             <GeometryReader>{({ size }: { size: Size }) => {
               const frame = { width: Math.max(0, size.width / 5), height: 54, alignment: 'center' as const }
               const toolFont = frame.width < 60 ? 11 : 12
-              return <HStack spacing={0}>
-                <Menu frame={frame} label={<VStack spacing={6} frame={frame} foregroundStyle="primary" contentShape={{ type: 'rect' }}>
+              return <HStack spacing={0} tint={ink}>
+                <Menu frame={frame} tint={ink} foregroundStyle={ink} label={<VStack spacing={6} frame={frame} foregroundStyle={ink} contentShape={{ type: 'rect' }}>
                   <Image systemName="photo.on.rectangle" font={20} frame={{ height: 24 }} />
                   <Text font={toolFont} fontWeight="medium" lineLimit={1}>继续导入</Text>
                 </VStack>}>
-                  <Button title="继续拍照" systemImage="camera" action={() => run(() => add('camera'))} />
-                  <Button title="导入图片" systemImage="photo.on.rectangle" action={() => run(() => add('album'))} />
+                  <Button title="继续拍照" tint={ink} foregroundStyle={ink} systemImage="camera" action={() => run(() => add('camera'))} />
+                  <Button title="导入图片" tint={ink} foregroundStyle={ink} systemImage="photo.on.rectangle" action={() => run(() => add('album'))} />
                 </Menu>
                 <Button buttonStyle="plain" frame={frame} action={() => run(() => apply(modified(page.edits, 'rotate')))}>
                   <VStack spacing={6} frame={frame} contentShape={{ type: 'rect' }}>
@@ -622,7 +625,7 @@ function Scanner() {
                 </Button>
                 <Button buttonStyle="plain" frame={frame} action={() => run(showText)}>
                   <VStack spacing={6} frame={frame} contentShape={{ type: 'rect' }}>
-                    <Image systemName="text.viewfinder" foregroundStyle={accent} font={20} frame={{ height: 24 }} /><Text font={toolFont} fontWeight="medium" lineLimit={1}>文字识别</Text>
+                    <Image systemName="text.viewfinder" foregroundStyle={ink} font={20} frame={{ height: 24 }} /><Text font={toolFont} fontWeight="medium" lineLimit={1}>文字识别</Text>
                   </VStack>
                 </Button>
               </HStack>
