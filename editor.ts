@@ -24,37 +24,72 @@ function orient(){
  source.width=t%2?h:w;source.height=t%2?w:h;
  const c=source.getContext('2d',{willReadFrequently:true});c.translate(source.width/2,source.height/2);c.rotate(t*Math.PI/2);c.drawImage(img,-w/2,-h/2);
 }
-function rectify(limit){
- const w=source.width,h=source.height,ctx=source.getContext('2d');
+function straightFrame(w,h){
  const corners=edits.points;
- if(corners[0][0]===0&&corners[0][1]===0&&corners[1][0]===1&&corners[1][1]===0&&
-    corners[2][0]===1&&corners[2][1]===1&&corners[3][0]===0&&corners[3][1]===1){
-  const k=Math.min(1,limit/Math.max(w,h)),W=Math.max(1,Math.round(w*k)),H=Math.max(1,Math.round(h*k));
-  let input=ctx;
-  if(k<1){const thumb=document.createElement('canvas');thumb.width=W;thumb.height=H;
-   input=thumb.getContext('2d');input.drawImage(source,0,0,W,H)}
-  const out=input.getImageData(0,0,W,H);enhance(out.data,W,H,edits.mode,edits.strength??.65);return out;
- }
+ const automatic=edits.crop==='auto';
+ const whole=[[0,0],[1,0],[1,1],[0,1]];
+ if(w<2||h<2||corners.every(([x,y],i)=>Math.abs(x-whole[i][0])<1e-7&&Math.abs(y-whole[i][1])<1e-7))return null;
  const p=corners.map(([x,y])=>[x*(w-1),y*(h-1)]);
  const len=(i,j)=>Math.hypot(p[i][0]-p[j][0],p[i][1]-p[j][1]);
- const rw=Math.max(len(0,1),len(2,3))+1,rh=Math.max(len(0,3),len(1,2))+1,k=Math.min(1,limit/Math.max(rw,rh),Math.sqrt(12582912/(rw*rh)));
- const W=Math.max(2,Math.round(rw*k)),H=Math.max(2,Math.round(rh*k));
+ const rw=Math.max(len(0,1),len(2,3)),rh=Math.max(len(0,3),len(1,2));
  const [[x0,y0],[x1,y1],[x2,y2],[x3,y3]]=p;
- // Inverse mapping from the output rectangle avoids gaps between source pixels.
  const ax=x1-x2,bx=x3-x2,cx=x0-x1+x2-x3,ay=y1-y2,by=y3-y2,cy=y0-y1+y2-y3;
- const det=ax*by-bx*ay,g=(cx*by-bx*cy)/det,t=(ax*cy-cx*ay)/det;
+ const det=ax*by-bx*ay;
+ if(!Number.isFinite(det)||Math.abs(det)<1e-6)return null;
+ const g=(cx*by-bx*cy)/det,t=(ax*cy-cx*ay)/det;
  const a=x1-x0+g*x1,b=x3-x0+t*x3,d=y1-y0+g*y1,e=y3-y0+t*y3;
+ let u0=0,v0=0,u1=1,v1=1;
+ if(automatic){
+  // Project the whole source into the rectified plane. Detected edges are guides, not crop bounds.
+  for(const [sx,sy] of whole){
+   const x=sx*(w-1),y=sy*(h-1),A=a-x*g,B=b-x*t,D=d-y*g,E=e-y*t;
+   const z=A*E-B*D;
+   if(!(z>0))return null;
+   const u=((x-x0)*E-(y-y0)*B)/z,v=((y-y0)*A-(x-x0)*D)/z;
+   u0=Math.min(u0,u);u1=Math.max(u1,u);v0=Math.min(v0,v);v1=Math.max(v1,v);
+  }
+  const minZ=1+Math.min(g*u0,g*u1)+Math.min(t*v0,t*v1);
+  const maxZ=1+Math.max(g*u0,g*u1)+Math.max(t*v0,t*v1);
+  if(!(minZ>0)||maxZ/minZ>2.6||rw*(u1-u0)>2*w||rh*(v1-v0)>2*h)return null;
+ }
+ return {a,b,d,e,g,t,x0,y0,u0,v0,u1,v1,width:rw*(u1-u0)+1,height:rh*(v1-v0)+1};
+}
+let paperArea=null;
+function geometry(limit){
+ paperArea=null;
+ const w=source.width,h=source.height,ctx=source.getContext('2d');
+ const mapping=straightFrame(w,h);
+ if(!mapping){
+  const k=Math.min(1,limit/Math.max(w,h)),W=Math.max(1,Math.round(w*k)),H=Math.max(1,Math.round(h*k));
+  if(k===1)return ctx.getImageData(0,0,W,H);
+  const thumb=document.createElement('canvas');thumb.width=W;thumb.height=H;
+  const input=thumb.getContext('2d');input.drawImage(source,0,0,W,H);return input.getImageData(0,0,W,H);
+ }
+ const {a,b,d,e,g,t,x0,y0,u0,v0,u1,v1,width,height}=mapping;
+ const k=Math.min(1,limit/Math.max(width,height),Math.sqrt(12582912/(width*height)));
+ const W=Math.max(2,Math.round(width*k)),H=Math.max(2,Math.round(height*k));
  const src=ctx.getImageData(0,0,w,h).data,out=new ImageData(W,H),dst=out.data;
+ const du=(u1-u0)/(W-1),dv=(v1-v0)/(H-1);
+ if(edits.crop==='auto'){
+  const left=Math.round(-u0/du),top=Math.round(-v0/dv);
+  paperArea={left,top,width:Math.round((1-u0)/du)-left+1,height:Math.round((1-v0)/dv)-top+1};
+ }
  for(let y=0,i=0;y<H;y++){
-  const v=y/(H-1),xx=b*v+x0,yy=e*v+y0,z=t*v+1;
+  const v=v0+y*dv,xx=b*v+x0,yy=e*v+y0,z=t*v+1;
   for(let x=0;x<W;x++,i+=4){
-   const u=x/(W-1),den=g*u+z,X=clamp((a*u+xx)/den,w-1),Y=clamp((d*u+yy)/den,h-1);
-   const l=X|0,m=Y|0,fx=X-l,fy=Y-m,A=4*(m*w+l),B=A+(l<w-1?4:0),C=A+(m<h-1?4*w:0),D=C+B-A;
-   for(let j=0;j<3;j++)dst[i+j]=((1-fx)*src[A+j]+fx*src[B+j])*(1-fy)+((1-fx)*src[C+j]+fx*src[D+j])*fy;
+   const u=u0+x*du,inv=1/(g*u+z),X=(a*u+xx)*inv,Y=(d*u+yy)*inv;
+   if(X<-.5||Y<-.5||X>w-.5||Y>h-.5){dst[i]=dst[i+1]=dst[i+2]=dst[i+3]=255;continue}
+   const l=X|0,m=Y|0,fx=Math.max(0,X-l),fy=Math.max(0,Y-m),A=4*(m*w+l),B=A+(l<w-1?4:0),C=A+(m<h-1?4*w:0),D=C+B-A;
+   const wa=(1-fx)*(1-fy),wb=fx*(1-fy),wc=(1-fx)*fy,wd=fx*fy;
+   for(let j=0;j<3;j++)dst[i+j]=wa*src[A+j]+wb*src[B+j]+wc*src[C+j]+wd*src[D+j];
    dst[i+3]=255;
   }
  }
- enhance(dst,W,H,edits.mode,edits.strength??.65);
+ return out;
+}
+function rectify(limit){
+ const out=geometry(limit);
+ enhance(out.data,out.width,out.height,edits.mode,edits.strength??.65);
  return out;
 }
 function paint(c,lines,w,h){
@@ -62,7 +97,10 @@ function paint(c,lines,w,h){
  for(const line of lines){if(!line.length)continue;c.beginPath();c.moveTo(line[0][0]*w,line[0][1]*h);for(const [x,y] of line)c.lineTo(x*w,y*h);c.stroke()}
  c.restore();
 }
-function documentColor(d,w,h){
+function documentColor(d,pitch,rowsInImage){
+ // Keep the surroundings in their original colors instead of enhancing them as dark text.
+ const {left:xStart,top:yStart,width:w,height:h}=paperArea??{left:0,top:0,width:pitch,height:rowsInImage};
+ const start=yStart*pitch+xStart;
  const size=Math.max(12,Math.round(Math.min(w,h)/20)),cols=Math.ceil(w/size),rows=Math.ceil(h/size);
  const paper=new Float32Array(cols*rows*3),hist=new Uint32Array(256),stride=Math.max(1,Math.floor(size/32));
  // The brightest pixel can be glare. Use the bright, low-chroma paper samples in each tile.
@@ -70,7 +108,7 @@ function documentColor(d,w,h){
   const x0=x*size,y0=y*size,x1=Math.min(w,x0+size),y1=Math.min(h,y0+size),t=3*(y*cols+x);
   hist.fill(0);let samples=0;
   for(let j=y0;j<y1;j+=stride)for(let k=x0;k<x1;k+=stride){
-   const i=(j*w+k)*4,r=d[i],g=d[i+1],b=d[i+2],l=(77*r+150*g+29*b)>>8;
+   const i=(start+j*pitch+k)*4,r=d[i],g=d[i+1],b=d[i+2],l=(77*r+150*g+29*b)>>8;
    if(l<92||Math.max(r,g,b)-Math.min(r,g,b)>Math.min(65,l*.32))continue;
    hist[l]++;samples++;
   }
@@ -79,7 +117,7 @@ function documentColor(d,w,h){
   while(quantile<255&&(rank-=hist[quantile])>0)quantile++;
   let nr=0,ng=0,nb=0,n=0;
   for(let j=y0;j<y1;j+=stride)for(let k=x0;k<x1;k+=stride){
-   const i=(j*w+k)*4,r=d[i],g=d[i+1],b=d[i+2],l=(77*r+150*g+29*b)>>8;
+   const i=(start+j*pitch+k)*4,r=d[i],g=d[i+1],b=d[i+2],l=(77*r+150*g+29*b)>>8;
    if(Math.abs(l-quantile)>5||Math.max(r,g,b)-Math.min(r,g,b)>Math.min(65,l*.32))continue;
    nr+=r;ng+=g;nb+=b;n++;
   }
@@ -99,13 +137,15 @@ function documentColor(d,w,h){
  }
  const radius=Math.min(3,Math.max(1,Math.round(Math.min(w,h)/850)));
  const mono=new Uint8Array(w*h);
- for(let k=0,i=0;k<mono.length;k++,i+=4)mono[k]=(77*d[i]+150*d[i+1]+29*d[i+2])>>8;
+ for(let y=0,k=0;y<h;y++){
+  for(let x=0,i=(start+y*pitch)*4;x<w;x++,k++,i+=4)mono[k]=(77*d[i]+150*d[i+1]+29*d[i+2])>>8;
+ }
  const row=new Float32Array(3*cols);
  for(let y=0,k=0;y<h;y++){
   const v=clamp((y+.5)/size-.5,rows-1),top=Math.floor(v),bot=Math.min(top+1,rows-1),fy=v-top;
   for(let i=0;i<row.length;i++)row[i]=white[top*row.length+i]*(1-fy)+white[bot*row.length+i]*fy;
   for(let x=0;x<w;x++,k++){
-   const i=k*4,u=clamp((x+.5)/size-.5,cols-1),left=Math.floor(u),right=Math.min(left+1,cols-1),fx=u-left;
+   const i=(start+y*pitch+x)*4,u=clamp((x+.5)/size-.5,cols-1),left=Math.floor(u),right=Math.min(left+1,cols-1),fx=u-left;
    const l=mono[k],near=(mono[x?k-1:k]+mono[x<w-1?k+1:k]+mono[y?k-w:k]+mono[y<h-1?k+w:k])*.25;
    const far=(mono[x>=radius?k-radius:k]+mono[x+radius<w?k+radius:k]+mono[y>=radius?k-w*radius:k]+mono[y+radius<h?k+w*radius:k])*.25;
    const detail=Math.max(-32,Math.min(10,(l-near)*.75+(l-far)*.68));
@@ -187,29 +227,48 @@ const clamp=(n,m)=>Math.max(0,Math.min(n,m));
 ${kernel}
 img.src='data:image/jpeg;base64,'+base64;
 await img.decode();orient();
+const shared=filters.length>1?geometry(limit):null;
 return filters.map(mode=>{
  edits.mode=mode;
  const manual=mode==='erase' && edits.strokes?.length;
- if(manual)paint(source.getContext('2d'),edits.strokes,source.width,source.height);
- const pixels=rectify(limit);
- if(manual)orient();
- out.width=pixels.width;out.height=pixels.height;
+ let pixels;
+ if(manual){
+  paint(source.getContext('2d'),edits.strokes,source.width,source.height);
+  pixels=rectify(limit);
+ }else if(!shared){
+  pixels=rectify(limit);
+ }else if(mode==='color'){
+  pixels=shared;
+ }else{
+  pixels=new ImageData(new Uint8ClampedArray(shared.data),shared.width,shared.height);
+  enhance(pixels.data,pixels.width,pixels.height,mode,edits.strength??.65);
+ }
+ if(out.width!==pixels.width||out.height!==pixels.height){out.width=pixels.width;out.height=pixels.height}
  out.getContext('2d').putImageData(pixels,0,0);
  const jpeg=out.toDataURL('image/jpeg',limit>900 ? .98 : .94).split(',')[1];
  if(!jpeg)throw Error('图片处理失败');
  return jpeg;
 });`
 
+// Only retain recent work-size results for the current page; never cache large output here.
+let recent: { source: Data, entries: Map<string, Data[]> } | undefined
 let renderer: WebViewController | undefined
 let loaded: Promise<boolean> | undefined
 
 export function closeRenderer() {
+  recent = undefined
   renderer?.dispose()
   renderer = undefined
   loaded = undefined
 }
 
 export async function renderImages(source: Data, edits: Edits, target: 'full' | 'preview' | 'samples' = 'full') {
+  const key = target === 'preview' ? JSON.stringify(edits) : ''
+  if (key) {
+    if (recent?.source !== source) recent = { source, entries: new Map() }
+    const cached = recent.entries.get(key)
+    if (cached) return cached
+  }
   if (!renderer) {
     renderer = new WebViewController({ ephemeral: true })
     loaded = renderer.loadHTML(`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:">`)
@@ -222,11 +281,17 @@ export async function renderImages(source: Data, edits: Edits, target: 'full' | 
       filters: target === 'samples' ? [...modes] : target === 'preview' && edits.mode !== 'color' ? [edits.mode, 'color'] : [edits.mode],
       limit: target === 'samples' ? 132 : target === 'preview' ? 900 : 4096
     })
-    return encoded.map(s => {
+    const result = encoded.map(s => {
       const image = Data.fromBase64String(s)
       if (!image) throw new Error('无法读取处理后的图片。')
       return image
     })
+    if (key && recent?.source === source && result.length) {
+      const entries = recent.entries
+      if (entries.size >= 4) entries.delete(entries.keys().next().value!)
+      entries.set(key, result)
+    }
+    return result
   } catch (error) {
     if (renderer === web) closeRenderer()
     throw error
@@ -256,6 +321,7 @@ const $=s=>document.querySelector(s), main=$('main'), surface=$('#surface'), han
 const img=new Image(), source=document.createElement('canvas');
 const edits=${JSON.stringify(previous || { points: [[0,0],[1,0],[1,1],[0,1]], turns: 0, mode: 'color' })};
 const erasing=${erasing};
+if(!erasing)edits.crop='manual';
 let preview=false, drag=-1, ready=false, line=null;
 if(erasing){edits.strokes=edits.strokes||[];$('#toggle').textContent='撤销';}
 const clamp=(n,m)=>Math.max(0,Math.min(n,m));

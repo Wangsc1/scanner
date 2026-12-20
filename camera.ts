@@ -149,7 +149,7 @@ function showResult(full,points,mode){
  const scale=Math.min(1,1000/Math.max(full.width,full.height));
  source.width=Math.max(1,Math.round(full.width*scale));source.height=Math.max(1,Math.round(full.height*scale));
  source.getContext('2d',{willReadFrequently:true}).drawImage(full,0,0,source.width,source.height);
- const edits={points:points||[[0,0],[1,0],[1,1],[0,1]],mode,turns:0},clamp=(n,m)=>Math.max(0,Math.min(n,m));
+ const edits={points:points||[[0,0],[1,0],[1,1],[0,1]],crop:'auto',mode,turns:0},clamp=(n,m)=>Math.max(0,Math.min(n,m));
  ${kernel}
  const pixels=rectify(960);out.width=pixels.width;out.height=pixels.height;out.getContext('2d').putImageData(pixels,0,0);
  const url=out.toDataURL('image/jpeg',.88),recent=$('#recent'),fly=$('#fly');

@@ -129,10 +129,7 @@ function documentEdges(input,w,h){
   let sx=0,sy=0,sxx=0,sxy=0;
   for(const [x,y] of best){sx+=x;sy+=y;sxx+=x*x;sxy+=x*y}
   const a=(best.length*sxy-sx*sy)/(best.length*sxx-sx*sx),b=(sy-a*sx)/best.length;
-  // Allow for a slightly bowed sheet without cutting a fixed margin off every side.
-  const residuals=hits.map(([x,y])=>y-(a*x+b)).filter(d=>Math.abs(d)<depth*.016).sort((a,b)=>a-b);
-  const inset=2.8+Math.min(depth*.012,Math.max(0,residuals[Math.floor(residuals.length*.98)]||0));
-  const start=(b+inset)/(depth-1),end=(b+a*(span-1)+inset)/(depth-1);
+  const start=b/(depth-1),end=(b+a*(span-1))/(depth-1);
   if(Math.min(start,end)<-.08||Math.max(start,end)>.42)return null;
   return {a:end-start,b:start,n:best.length};
  }
@@ -158,16 +155,24 @@ function locateDocument(input){
  if(Math.min(W,H)<100)return null;
  const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(input,0,0,W,H);
  const pixels=ctx.getImageData(0,0,W,H).data;
- const p=paperCorners(pixels,W,H);
- if(p){
-  const cx=p.reduce((n,q)=>n+q[0],0)/4,cy=p.reduce((n,q)=>n+q[1],0)/4;
-  return p.map(([x,y])=>[x+(cx-x)*.008,y+(cy-y)*.008]);
- }
- return documentEdges(pixels,W,H);
+ return paperCorners(pixels,W,H)??documentEdges(pixels,W,H);
 }
 `
 
-export async function detectStill(source: Data): Promise<number[][] | null> {
+const detected = new WeakMap<Data, Promise<number[][] | null>>()
+
+export function detectStill(source: Data) {
+  const previous = detected.get(source)
+  if (previous) return previous
+  const pending = findEdges(source).catch(error => {
+    detected.delete(source)
+    throw error
+  })
+  detected.set(source, pending)
+  return pending
+}
+
+async function findEdges(source: Data): Promise<number[][] | null> {
   const web = new WebViewController({ ephemeral: true })
   try {
     await web.loadHTML(`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:">`)

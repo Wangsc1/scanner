@@ -139,8 +139,7 @@ function useMainImage(page: Page | undefined, comparing: boolean) {
   const full = source.current
   const high = !comparing && page && full && full.id === page.id && full.edits === page.edits ? loaded : null
   const image = comparing && page?.comparison ? page.comparison : page?.preview
-  const [zoom, setZoom] = useState(1)
-  const [offset, setOffset] = useState({ x: 0, y: 0 })
+  const [{ zoom, offset }, setTransform] = useState({ zoom: 1, offset: { x: 0, y: 0 } })
   const baseZoom = useRef(1)
   const baseOffset = useRef({ x: 0, y: 0 })
   const pinching = useRef(false)
@@ -149,8 +148,7 @@ function useMainImage(page: Page | undefined, comparing: boolean) {
     const scale = Math.max(1, Math.min(5, value))
     const ratio = scale === 1 ? 0 : (scale - 1) / Math.max(0.01, baseZoom.current - 1)
     const next = { x: baseOffset.current.x * ratio, y: baseOffset.current.y * ratio }
-    setZoom(scale)
-    setOffset(next)
+    setTransform({ zoom: scale, offset: next })
     if (commit) {
       baseZoom.current = scale
       baseOffset.current = next
@@ -165,13 +163,13 @@ function useMainImage(page: Page | undefined, comparing: boolean) {
       x: bound(baseOffset.current.x + shift.width, fitted.width * baseZoom.current - size.width),
       y: bound(baseOffset.current.y + shift.height, fitted.height * baseZoom.current - size.height)
     }
-    setOffset(next)
+    setTransform({ zoom: baseZoom.current, offset: next })
     if (ended) baseOffset.current = next
   }
 
   useEffect(() => {
     pinching.current = false
-    resize(1, true)
+    if (baseZoom.current !== 1 || zoom !== 1) resize(1, true)
   }, [page?.id, page?.edits?.turns, page?.edits?.points])
 
   function gestures(size: Size) {
@@ -204,7 +202,10 @@ function FilterStrip({ page, choose }: { page: Page, choose: (mode: Mode, streng
         const source = UIImage.fromData(page.working)?.preparingThumbnail({ width: 320, height: 320 })?.toJPEGData(0.9)
         if (!source) return
         const result = await renderImages(source, page.edits ?? modified(undefined, 'color'), 'samples')
-        if (!cancelled) setImages(result.map(data => UIImage.fromData(data)))
+        if (!cancelled) {
+          setImages(result.map(data => UIImage.fromData(data)))
+          if (!page.edits?.crop) void detectStill(page.working).catch(() => null)
+        }
       } catch {
         if (!cancelled) setImages([])
       }
@@ -373,12 +374,13 @@ function Scanner() {
     async function append(image: UIImage, points?: number[][] | null, mode: Mode = source === 'camera' ? defaultScanMode : 'color', captured?: Data) {
       const raw = preparePage(image, captured)
       if (source === 'camera' && points === undefined) {
-        try { points = await detectStill(raw.original) } catch { points = null }
+        try { points = await detectStill(raw.working) } catch { points = null }
       }
       let result: Page
       if (points || mode !== 'color') {
         const edits = modified(undefined, mode)
         if (points) { edits.points = points; edits.crop = 'auto' }
+        else if (source === 'camera') edits.crop = 'checked'
         try { result = await processed(raw, edits) } catch {
           uncorrected++
           result = raw
