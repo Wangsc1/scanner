@@ -26,16 +26,23 @@ export type Shot = { jpeg: Data, points: number[][] | null, mode: Mode, edits?: 
 export type ReviewBar = { adjusting: boolean, mode: Mode, compact: boolean }
 type ReviewListener = (bar: ReviewBar | null) => void
 
+type PageRef = { sessionId: number, count: number, index: number, pageId: number }
+type Mutation = PageRef & { token: number }
+type Receipt = { token: number, status: 'saved' | 'limit' | 'failed' }
 type Session = {
   review?: ReviewListener
-  shots: Shot[]
-  replacement?: number
+  id: number
+  shots: (Shot & { id: number, bytes: number })[]
+  bytes: number
+  maxBytes: number
+  receipt: Receipt
   action?: string
   dismiss?: () => void
 }
 
 let finder: WebViewController | undefined
 let session: Session | undefined
+let nextSession = 0
 
 export function disposeCamera() {
   finder?.dispose()
@@ -48,51 +55,71 @@ async function openFinder() {
     mediaTypesRequiringUserActionForPlayback: 'none', allowsAirPlayForMediaPlayback: false,
     allowsPictureInPictureMediaPlayback: false })
   finder = web
-  await web.addScriptMessageHandler('shot', (item: { jpeg: string, points: number[][] | null, mode: Mode }) => {
-    if (!session || session.action || web !== finder) throw new Error('相机已关闭')
+  const active = (id: number) => web === finder && session && !session.action && session.id === id ? session : null
+  function matches(s: Session, ref: PageRef) {
+    return ref.count === s.shots.length && Number.isInteger(ref.index) && s.shots[ref.index]?.id === ref.pageId && ref.pageId > 0
+  }
+  // The WebView serializes writes. A single receipt suffices until it acknowledges
+  // the result and sends the next token. Never identify a page by its index alone.
+  function write<T extends Mutation>(name: string, apply: (s: Session, item: T) => Receipt['status']) {
+    return web.addScriptMessageHandler(name, (item: T) => {
+      const s = active(item.sessionId)
+      if (!s || item.token !== s.receipt.token + 1) return null
+      if (name === 'shot' ? item.count !== s.shots.length || item.index !== item.count : !matches(s, item)) return null
+      s.receipt = { token: item.token, status: 'failed' }
+      s.receipt.status = apply(s, item)
+      return s.receipt
+    })
+  }
+  await web.addScriptMessageHandler('receipt', ({ sessionId, token }: { sessionId: number, token: number }) => {
+    const s = active(sessionId)
+    if (!s) return null
+    // Fence a request that never arrived, so late delivery cannot commit it.
+    if (token === s.receipt.token + 1) s.receipt = { token, status: 'failed' }
+    return token === s.receipt.token ? s.receipt : null
+  })
+  function store(s: Session, item: Mutation & { jpeg: string, points: number[][] | null, mode: Mode }): Receipt['status'] {
     const jpeg = Data.fromBase64String(item.jpeg)
-    if (!jpeg || !UIImage.fromData(jpeg)) throw new Error('照片读取失败')
-    session.shots.push({ jpeg, points: item.points, mode: item.mode })
-    return session.shots.length
+    if (!jpeg) return 'failed'
+    const bytes = jpeg.size ?? Math.floor(item.jpeg.replace(/=+$/, '').length * 3 / 4)
+    const total = s.bytes - (s.shots[item.index]?.bytes ?? 0) + bytes
+    if (total > s.maxBytes) return 'limit'
+    if (!UIImage.fromData(jpeg)) return 'failed'
+    s.shots[item.index] = { id: item.token, bytes, jpeg, points: item.points, mode: item.mode }
+    s.bytes = total
+    return 'saved'
+  }
+  await write('shot', store)
+  await write('replacePage', store)
+  await web.addScriptMessageHandler('reviewPage', (ref: PageRef) => {
+    const s = active(ref.sessionId)
+    if (!s || !matches(s, ref)) return null
+    const item = s.shots[ref.index]
+    return { jpeg: item.jpeg.toBase64String(), points: item.points, mode: item.mode, edits: item.edits ?? null }
   })
-  await web.addScriptMessageHandler('replacePage', (item: { count: number, index: number, token: number, jpeg: string, points: number[][] | null, mode: Mode }) => {
-    if (!session || session.action || web !== finder || item.count !== session.shots.length || !Number.isInteger(item.index) || !session.shots[item.index]) return false
-    const jpeg = Data.fromBase64String(item.jpeg)
-    if (!jpeg || !UIImage.fromData(jpeg)) return false
-    session.shots[item.index] = { jpeg, points: item.points, mode: item.mode }
-    session.replacement = item.token
-    return true
+  await write('editPage', (s, { index, edits }: Mutation & { edits: Edits }) => {
+    if (!['color', 'hd', 'gray', 'ink'].includes(edits.mode) || !Number.isInteger(edits.turns) || edits.turns < 0 || edits.turns > 3) return 'failed'
+    if (edits.points.length !== 4 || edits.points.some(p => p.length !== 2 || p.some(x => !Number.isFinite(x) || x < 0 || x > 1))) return 'failed'
+    s.shots[index].edits = edits
+    return 'saved'
   })
-  await web.addScriptMessageHandler('replacement', () => web === finder ? session?.replacement ?? null : null)
-  await web.addScriptMessageHandler('shotCount', () => web === finder && session ? session.shots.length : null)
-  await web.addScriptMessageHandler('reviewPage', (index: number) => {
-    if (!session || session.action || web !== finder || !Number.isInteger(index)) return null
-    const item = session.shots[index]
-    return item ? { jpeg: item.jpeg.toBase64String(), points: item.points, mode: item.mode, edits: item.edits ?? null } : null
-  })
-  await web.addScriptMessageHandler('editPage', ({ count, index, edits }: { count: number, index: number, edits: Edits }) => {
-    if (!session || session.action || web !== finder || count !== session.shots.length || !count) return false
-    if (!['color', 'hd', 'gray', 'ink'].includes(edits.mode) || !Number.isInteger(edits.turns) || edits.turns < 0 || edits.turns > 3) return false
-    if (edits.points.length !== 4 || edits.points.some(p => p.length !== 2 || p.some(x => !Number.isFinite(x) || x < 0 || x > 1))) return false
-    if (!Number.isInteger(index) || !session.shots[index]) return false
-    session.shots[index].edits = edits
-    return true
-  })
-  await web.addScriptMessageHandler('removePage', ({ count, index }: { count: number, index: number }) => {
-    if (!session || session.action || web !== finder || !count || session.shots.length !== count) return false
-    if (!Number.isInteger(index) || !session.shots[index]) return false
-    session.shots.splice(index, 1)
-    return true
+  await write('removePage', (s, { index }) => {
+    s.bytes -= s.shots[index].bytes
+    s.shots.splice(index, 1)
+    return 'saved'
   })
   await web.addScriptMessageHandler('reviewBar', (bar: ReviewBar | null) => {
     if (!session?.review || session.action || web !== finder) return false
     session.review(bar)
     return true
   })
-  await web.addScriptMessageHandler('exitCamera', (action: string) => {
-    if (!session || session.action || web !== finder) return
-    session.action = action
-    session.dismiss?.()
+  await web.addScriptMessageHandler('exitCamera', ({ sessionId, action }: { sessionId: number, action: string }) => {
+    const s = active(sessionId)
+    if (!s) return false
+    if (!s.dismiss) return false
+    s.action = action
+    try { s.dismiss() } catch { s.action = undefined; return false }
+    return true
   })
   // Keep the isolated local document, never a live camera stream, between scans in this run.
   if (!await web.loadHTML(cameraHTML(), 'https://scanner.localhost/')) throw new Error('取景器不可用')
@@ -101,8 +128,8 @@ async function openFinder() {
 
 export type MountFinder = (dismiss: () => void, review?: ReviewListener) => void
 
-export async function captureDocuments(present: (web: WebViewController, mount: MountFinder) => Promise<void>) {
-  const current: Session = { shots: [] }
+export async function captureDocuments(present: (web: WebViewController, mount: MountFinder) => Promise<void>, maxBytes: number = 64 * 1024 * 1024) {
+  const current: Session = { id: ++nextSession, shots: [], bytes: 0, maxBytes, receipt: { token: 0, status: 'failed' } }
   session = current
   try {
     const web = await openFinder()
@@ -110,7 +137,7 @@ export async function captureDocuments(present: (web: WebViewController, mount: 
       if (session !== current || current.dismiss) return
       current.review = review
       current.dismiss = dismiss
-      web.evaluateJavaScript('window.openScanner(); return true').catch(() => {
+      web.evaluateJavaScript(`window.openScanner(${current.id}); return true`).catch(() => {
         if (session !== current || current.action) return
         current.action = 'native'
         dismiss()
@@ -271,8 +298,16 @@ const $=q=>document.querySelector(q),video=$('video'),edge=$('#edge'),small=docu
 const defaultMode='${defaultScanMode}';
 let epoch=0,starting=false,stream,track,timer,watchdog,auto=true,lit=false,busy=false,closed=true,mode=defaultMode,pages=0;
 let anchor=null,since=0,frames=0,latched=false,absent=0,holdUntil=0;
+let sessionId=0,token=0,pageIds=[],uncertain=false,interruption=null;
 const bridge=window.webkit.messageHandlers;
-const paused=()=>busy||switchingLight||!flashChoices.hidden||closed||document.hidden||!$('#sheet').hidden||!$('#filters').hidden||!$('#review').hidden;
+async function requestHost(name,body){
+ let timeout;
+ try{
+  const deadline=new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error()),10000)});
+  return await Promise.race([bridge[name].postMessage(body),deadline]);
+ }finally{clearTimeout(timeout)}
+}
+const paused=()=>busy||uncertain||switchingLight||!flashChoices.hidden||closed||document.hidden||!$('#sheet').hidden||!$('#filters').hidden||!$('#review').hidden;
 function reset(){anchor=null;frames=0;since=0}
 function release(){
  stopStartup();
@@ -280,12 +315,41 @@ function release(){
  if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;track=null;video.srcObject=null;
 }
 async function exit(action){
- if(closed||busy)return;closed=true;release();clearLast();
- try{await bridge.exitCamera.postMessage(action)}catch{closed=false;$('#cancel').disabled=false}
+ if(closed||busy)return;
+ const id=sessionId;
+ closed=true;release();$('#shutter').disabled=torch.disabled=true;
+ try{
+  if(!await requestHost('exitCamera',{sessionId:id,action}))throw Error();
+  if(id===sessionId)clearLast();
+ }catch{
+  if(id!==sessionId)return;
+  // A lost reply can also mean the host has already dismissed this WebView.
+  let live;
+  try{live=await requestHost('receipt',{sessionId:id,token})}catch{}
+  if(id!==sessionId)return;
+  if(live===null){clearLast();return}
+  closed=false;
+  captureError(action==='done'?'未能完成，请再次点右上角完成。':'退出未确认，请重试。');
+  if(live&&(action==='done'||action==='cancel'))start();
+ }
 }
 function fail(reason){
  if(closed)return;release();$('#shutter').disabled=true;$('#torch').disabled=true;edge.removeAttribute('points');
- if(!busy)exit(reason==='NotAllowedError'||reason==='SecurityError'?'denied':'native');
+ const action=reason==='NotAllowedError'||reason==='SecurityError'?'denied':'native';
+ if(busy)interruption=action;
+ else if(review.hidden||action==='denied')exit(action);
+}
+function finishBusy(delay){
+ busy=false;freeze(delay);
+ const interrupted=interruption;interruption=null;
+ if(uncertain){
+  // Neither the write nor the receipt could be confirmed. Only the native
+  // session is authoritative; never write again using the old page order.
+  release();clearLast();retaking=false;
+  $('#shutter').disabled=torch.disabled=true;$('#done').hidden=$('#done').disabled=false;
+  captureError('无法核对拍摄页，请点右上角完成，返回后核对已收录的页面。');
+ }else if(interrupted==='denied')exit('denied');
+ else if(interrupted)start();
 }
 const sample=document.createElement('canvas');
 function layout(){reset();edge.removeAttribute('points')}
@@ -388,7 +452,7 @@ function showResult(full,points,mode){
  source.width=out.width=1;
 }
 function clearLast(){
- latest=null;closeReview();releasePreview();
+ closeReview();latest=null;releasePreview();
  for(const el of document.querySelectorAll('#recent img,#fly'))el.removeAttribute('src');
  $('#review').hidden=$('#recent').hidden=$('#done').hidden=true;
 }
@@ -400,12 +464,12 @@ function check(){
  drawVisible(sample,320);
  const now=performance.now(),p=paperCorners(sample.getContext('2d').getImageData(0,0,sample.width,sample.height).data,sample.width,sample.height,true);
  if(p)edge.setAttribute('points',p.map(([x,y])=>[x*1000,y*1000]).join(' '));else edge.removeAttribute('points');
- if(now<holdUntil)return;
  if(!p){
   if(++absent>=5)latched=false;
   reset();return;
  }
  absent=0;
+ if(now<holdUntil)return;
  if(p.some(([x,y])=>Math.min(x,y,1-x,1-y)<.018)){reset();return}
  const visible=frame.getBoundingClientRect();
  if(p.some(([x,y])=>{
@@ -421,12 +485,26 @@ function check(){
 function captureError(message){
  const error=$('#captureError');error.textContent=message;error.hidden=false;
 }
+function pageRef(index){return {sessionId,count:pages,index,pageId:pageIds[index]??0}}
+async function change(name,index,body){
+ const id=++token;
+ let result;
+ try{result=await requestHost(name,{...pageRef(index),token:id,...body})}catch{}
+ if(result?.token!==id){
+  // Query, never re-send: the host may already have applied this exact change.
+  try{result=await requestHost('receipt',{sessionId,token:id})}catch{}
+ }
+ if(result?.token!==id||!['saved','limit','failed'].includes(result.status))uncertain=true;
+ if(result?.status!=='saved'||uncertain)throw Error(result?.status);
+ if(name==='shot'||name==='replacePage')pageIds[index]=id;
+ if(name==='removePage')pageIds.splice(index,1);
+}
 async function capture(automatic){
  if(paused()||video.readyState<2)return;
  busy=true;$('#shutter').disabled=true;$('#captureError').hidden=true;
  const full=document.createElement('canvas');
  let sending=false,automaticLight=false;
- const active=track;
+ const active=track,reference=anchor;
  try{
   if(flashMode==='auto'&&!torch.disabled&&needsFlash()){
    automaticLight=await setLight(true);
@@ -435,28 +513,17 @@ async function capture(automatic){
   }
   drawVisible(full,4096);
   if(automaticLight){await setLight(false);automaticLight=false}
-  const points=locateDocument(full) ?? locate(full,small);
-  if(automatic&&(!points||!anchor||distance(points,anchor)>.025)){return}
+  if(closed||document.hidden||active!==track)return;
+  const detected=locateDocument(full) ?? locate(full,small);
+  const points=usableQuad(detected,full.width,full.height)?detected:null;
+  if(automatic&&(!auto||!points||!reference||distance(points,reference)>.025))return;
   const jpeg=full.toDataURL('image/jpeg',.95).split(',')[1];if(!jpeg)throw Error();
   const filter=mode;
   sending=true;
   const replaced=retaking;
-  if(replaced){
-   const id=++token;
-   let saved;
-   try{saved=await bridge.replacePage.postMessage({index:currentPage,count:pages,token:id,jpeg,points,mode:filter})}
-   catch{saved=await bridge.replacement.postMessage(null)===id}
-   if(!saved)throw Error();
-   retaking=false;
-  }else{
-   let count;
-   try{count=await bridge.shot.postMessage({jpeg,points,mode:filter})}catch{
-    // Never repeat a capture after an uncertain reply.
-    count=await bridge.shotCount.postMessage(null);
-   }
-   if(count!==pages+1)throw Error();
-   pages=count;currentPage=pages-1;
-  }
+  await change(replaced?'replacePage':'shot',replaced?currentPage:pages,{jpeg,points,mode:filter});
+  if(replaced)retaking=false;
+  else{pages++;currentPage=pages-1}
   latched=true;absent=0;
   $('#count').textContent=pages>1?pages:'';$('#done').hidden=$('#done').disabled=false;
   releasePreview();latest=shotData(jpeg,points,filter);
@@ -475,15 +542,20 @@ async function capture(automatic){
    if(replaced)selectMode(previousMode);
    clearLast();$('#done').hidden=false;captureError('第 '+(currentPage+1)+' 页已收录，预览生成失败。');
   }
- }catch{
+ }catch(error){
   auto=false;$('#auto').classList.remove('on');$('#auto').setAttribute('aria-label','快门，手动');
+  if(error?.message==='limit'){
+   captureError(!pages?'本页未收录，容量不足。请退出并先处理已有文稿，再分批拍摄。':retaking?'本次容量不足，原页已保留。请取消重拍，先完成本批再分批拍摄。':'本页未收录，容量不足。请先完成本批，再分批拍摄。');
+   return;
+  }
   captureError(sending?'第 '+(retaking?currentPage+1:pages+1)+' 页写入未确认，请核对后重拍。':'拍摄失败，请重新按快门。');
  }finally{
   if(automaticLight&&active===track)await setLight(false);
-  full.width=full.height=1;busy=false;$('#shutter').disabled=!track;freeze(900)}
+  full.width=full.height=1;$('#shutter').disabled=!track;finishBusy(900)}
 }
 async function start(){
- if(closed||document.hidden||stream||starting)return;
+ // WebKit can defer video.play() indefinitely behind the review overlay.
+ if(closed||uncertain||document.hidden||!review.hidden||stream||starting)return;
  starting=true;
  const request=++epoch;
  try{
@@ -586,14 +658,14 @@ for(const el of document.querySelectorAll('[data-mode]'))el.onclick=()=>{
  selectMode(el.dataset.mode);$('#filters').hidden=true;freeze(350);
 };
 $('#cancel').onclick=()=>{
- if(busy)return;
+ if(busy||closed||uncertain)return;
  flashMenu(false);
  if(retaking){cancelRetake();return}
  if(!pages)return exit('cancel');
  $('#filters').hidden=true;showDiscard();
 };
 const review=$('#review'),reviewImage=$('#review img'),choices=$('#reviewChoices');
-let latest=null,lastDelete=-Infinity,currentPage=0,retaking=false,token=0;
+let latest=null,lastDelete=-Infinity,currentPage=0,retaking=false;
 function motion(el,frames,duration=210){
  if(!el.animate||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
  el.animate(frames,{duration,easing:'cubic-bezier(.2,.8,.2,1)'});
@@ -637,7 +709,7 @@ async function reviewAction(fn){
  if(busy||closed)return;
  busy=true;review.setAttribute('aria-busy','true');$('#captureError').hidden=true;reset();
  try{await fn()}catch{captureError('预览操作未完成，请重试。')}
- finally{busy=false;review.removeAttribute('aria-busy');freeze(450)}
+ finally{review.removeAttribute('aria-busy');finishBusy(450)}
 }
 function shotData(jpeg,points,mode,edited){
  return {jpeg,edits:edited||{points:points||[[0,0],[1,0],[1,1],[0,1]],mode,turns:0,crop:points?'auto':'checked'}};
@@ -792,7 +864,7 @@ function queueEdit(rotate,mode){
     if(intent!==edits)continue;
     const next=new Image();next.src=rendered.url;await next.decode();
     if(intent!==edits)continue;
-    if(!await bridge.editPage.postMessage({count:pages,index:currentPage,edits}))throw Error();
+    await change('editPage',currentPage,{edits});
     latest=item;
     if(intent!==edits)continue;
     const turned=spin!==0;
@@ -825,7 +897,7 @@ function displayReview(item,rendered){
 }
 async function saveReview(edits){
  const item={jpeg:latest.jpeg,edits},rendered=await reviewRender(item);
- if(!await bridge.editPage.postMessage({count:pages,index:currentPage,edits}))throw Error();
+ await change('editPage',currentPage,{edits});
  displayReview(item,rendered);
 }
 const corners=(()=>{
@@ -850,18 +922,19 @@ const corners=(()=>{
  }};
 })();
 function closeReview(){
+ if(!review.hidden&&!stream&&!closed&&!uncertain)requestAnimationFrame(start);
  if(corners.open)corners.cancel();
  review.classList.remove('fullscreen');document.body.classList.remove('reviewing');review.hidden=true;syncBar();reviewImage.removeAttribute('src');lookPicker(false);$('#captureError').hidden=true;
 }
 async function readPage(index){
- const shot=await bridge.reviewPage.postMessage(index);if(!shot)throw Error();
+ const shot=await requestHost('reviewPage',pageRef(index));if(!shot)throw Error();
  const item=shotData(shot.jpeg,shot.points,shot.mode,shot.edits);
  return {item,rendered:await reviewRender(item)};
 }
 async function removePage(){
  const count=pages,index=currentPage,adjacent=index>0?index-1:1;
  const next=count>1?await readPage(adjacent):null;
- if(!await bridge.removePage.postMessage({count,index}))throw Error();
+ await change('removePage',index);
  pages--;currentPage=Math.max(0,index-1);
  $('#count').textContent=pages>1?pages:'';$('#fly').removeAttribute('src');
  if(next)displayReview(next.item,next.rendered);
@@ -920,11 +993,13 @@ $('#remove').onclick=()=>{
 };
 $('#discard').onclick=()=>{$('#sheet').hidden=true;exit('cancel')};
 $('#keep').onclick=()=>{$('#sheet').hidden=true;reset();syncBar()};
-$('#shutter').onclick=()=>capture(false);$('#done').onclick=()=>{if(!retaking&&pages)exit('done')};
+$('#shutter').onclick=()=>capture(false);$('#done').onclick=()=>{if(!retaking&&(pages||uncertain))exit('done')};
 window.addEventListener('resize',layout);video.addEventListener('resize',layout);
 window.addEventListener('pagehide',release);document.addEventListener('visibilitychange',()=>{if(document.hidden){release();$('#shutter').disabled=true;$('#torch').disabled=true;}else if(!stream&&!closed)start()});
-window.openScanner=()=>{
- if(!closed)return;
+window.openScanner=(id=closed?sessionId+1:sessionId)=>{
+ if(id<=sessionId)return;
+ if(!closed)release();
+ sessionId=id;token=0;pageIds=[];uncertain=false;interruption=null;
  closed=false;flashMode='auto';lastDelete=-Infinity;pages=0;currentPage=0;retaking=false;latched=false;absent=0;holdUntil=0;auto=true;selectMode(defaultMode);
  clearLast();$('#captureError').hidden=true;$('#auto').classList.add('on');$('#count').textContent='';$('#auto').setAttribute('aria-label','快门，自动');
  $('#done').disabled=$('#shutter').disabled=$('#torch').disabled=true;

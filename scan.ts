@@ -1,7 +1,22 @@
 import type { Edits } from './editor'
-import { imagePDF } from './pdf'
+import { imagePDF, writeImagePDF } from './pdf'
 
 let nextID = 0
+
+// Count distinct compressed buffers, including any previous pages retained for rollback.
+export const sessionBudget = 96 * 1024 * 1024
+export function pageBytes(pages: Page[]) {
+  const files = new Set<Data>()
+  for (const p of pages) {
+    files.add(p.original)
+    files.add(p.working)
+    files.add(p.result)
+    if (p.comparison) files.add(p.comparison)
+  }
+  let bytes = 0
+  for (const file of files) bytes += file.size
+  return bytes
+}
 
 export type Page = {
   id: string
@@ -11,6 +26,7 @@ export type Page = {
   result: Data
   comparison?: Data
   text: string
+  staleText?: boolean
   status: 'ok' | 'empty' | 'pending' | 'edited'
 }
 
@@ -54,7 +70,7 @@ export async function recognize(page: Page): Promise<Page> {
     usesLanguageCorrection: true, minimumTextHeight: 0.008
   })
   const text = result.text.trim()
-  return { ...page, text, status: text ? 'ok' : 'empty' }
+  return { ...page, text, staleText: false, status: text ? 'ok' : 'empty' }
 }
 
 function pageFromJPEG(jpeg: Data, thumbnail = true): Page {
@@ -84,13 +100,32 @@ export function applyEdit(page: Page, jpeg: Data, edits?: Edits, before?: Data):
   if (before) decode(before)
   const geometryChanged = edits && (edits.turns !== 0 || edits.points.some(([x, y], i) =>
     Math.abs(x - (i === 1 || i === 2 ? 1 : 0)) > 1e-6 || Math.abs(y - (i >= 2 ? 1 : 0)) > 1e-6))
-  const comparison = before ?? (geometryChanged ? page.original : undefined)
+  const comparison = before ?? (geometryChanged && !edits?.strokes?.length ? page.original : undefined)
   const next = { ...page, edits, result: jpeg, comparison }
-  return page.status === 'edited' ? next : { ...next, text: '', status: 'pending' }
+  if (page.status === 'edited') return { ...next, staleText: page.staleText || page.result !== jpeg }
+  return { ...next, text: '', status: 'pending' }
 }
 
-export async function copyText(pages: Page[]) {
-  const parts = pages.map(p => p.text.trim()).filter(Boolean)
+export async function copyText(pages: Page[], firstPage = 1) {
+  const stale = pages.flatMap((p, i) => p.staleText && p.text.trim() ? [firstPage + i] : [])
+  let source = pages
+  if (stale.length) {
+    const choice = await Dialog.actionSheet({
+      title: '校对后图片已更改',
+      message: `第 ${stale.join('、')} 页的校对稿可能含已裁掉或擦除的内容。本次选择不会覆盖校对稿。`,
+      actions: [{ label: '按当前图片重新识别并复制' }, { label: '仍用校对稿复制' }]
+    })
+    if (choice !== 0 && choice !== 1) return
+    if (choice === 0) {
+      source = pages.slice()
+      for (const number of stale) {
+        const i = number - firstPage
+        source[i] = await recognize(pages[i])
+        if (!source[i].text) throw new Error(`第 ${number} 页未识别到文字，未复制。`)
+      }
+    }
+  }
+  const parts = source.map(p => p.text.trim()).filter(Boolean)
   if (!parts.length) throw new Error('没有可复制的文字。')
   await Pasteboard.setString(parts.join('\n\n'))
 }
@@ -102,11 +137,11 @@ export async function makePDF(pages: Page[]) {
 }
 
 export async function exportPDF(pages: Page[], mode: 'save' | 'share') {
-  const data = await makePDF(pages)
   const date = new Date()
   const two = (n: number) => String(n).padStart(2, '0')
   const name = `扫描-${date.getFullYear()}${two(date.getMonth()+1)}${two(date.getDate())}-${two(date.getHours())}${two(date.getMinutes())}${two(date.getSeconds())}.pdf`
   if (mode === 'save') {
+    const data = await makePDF(pages)
     await DocumentPicker.exportFiles({ files: [{ name, data }] })
     return
   }
@@ -114,7 +149,17 @@ export async function exportPDF(pages: Page[], mode: 'save' | 'share') {
   const path = `${folder}/${name}`
   await FileManager.createDirectory(folder)
   try {
-    await FileManager.writeAsData(path, data)
+    if (typeof FileManager.appendData === 'function') {
+      let first = true
+      const expected = await writeImagePDF(pages.length, async i => pages[i].result, async chunk => {
+        if (first) await FileManager.writeAsData(path, chunk)
+        else await FileManager.appendData(path, chunk)
+        first = false
+      })
+      if ((await FileManager.stat(path)).size !== expected) throw new Error('分享文件不完整，未导出。')
+    } else {
+      await FileManager.writeAsData(path, await makePDF(pages))
+    }
     if (PDFDocument.fromFilePath(path)?.pageCount !== pages.length) {
       throw new Error('无法生成分享文件，请尝试保存到「文件」。')
     }

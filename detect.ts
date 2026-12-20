@@ -93,6 +93,19 @@ const sheetWeights = [
 
 // The same detector runs on viewfinder frames and full stills from the system camera.
 export const detector = `
+// Match the automatic projection limits of straightFrame in the standalone editor kernel.
+function usableQuad(points,w,h){
+ if(!Array.isArray(points)||points.length!==4||!(w>=2&&h>=2))return false;
+ if(points.some(p=>!Array.isArray(p)||p.length!==2||p.some(x=>!Number.isFinite(x)||x<0||x>1)))return false;
+ if(points.every(([x,y],i)=>Math.abs(x-(i===1||i===2?1:0))<1e-7&&Math.abs(y-(i>=2?1:0))<1e-7))return false;
+ const [[x0,y0],[x1,y1],[x2,y2],[x3,y3]]=points.map(([x,y])=>[x*(w-1),y*(h-1)]);
+ const ax=x1-x2,bx=x3-x2,cx=x0-x1+x2-x3,ay=y1-y2,by=y3-y2,cy=y0-y1+y2-y3;
+ const det=ax*by-bx*ay;
+ if(!Number.isFinite(det)||Math.abs(det)<1e-6)return false;
+ const g=(cx*by-bx*cy)/det,t=(ax*cy-cx*ay)/det;
+ const minZ=1+Math.min(g,0)+Math.min(t,0),maxZ=1+Math.max(g,0)+Math.max(t,0);
+ return minZ>0&&maxZ/minZ<=2.6;
+}
 // A printed frame has a dark band with similar paper on both sides. A real
 // sheet edge normally keeps its contrast farther out into the background.
 function printedFrame(gray,w,h,p){
@@ -118,6 +131,34 @@ function printedFrame(gray,w,h,p){
    if(valid>=3&&same>=Math.max(3,valid*.36))lines++;
   }
   if(lines>=9&&++printed>=2)return true;
+ }
+ return false;
+}
+// Check the discarded strip for repeated strokes: dark print on light paper,
+// or light lettering on a dark header/footer. A plain desk is not a veto.
+function outsideInk(gray,w,h,p){
+ const depth=Math.ceil(Math.min(w,h)*.24);
+ for(let side=0;side<4;side++){
+  const [x,y]=p[side],[a,b]=p[(side+1)%4],len=Math.hypot(a-x,b-y);
+  const dx=(a-x)/len,dy=(b-y)/len,sx=Math.round(dx*3),sy=Math.round(dy*3),s=sx+w*sy;
+  let rows=0;
+  for(let d=2;d<=depth;d+=d<10?1:2){
+   const ox=x+d*dy,oy=y-d*dx;
+   let hits=0,seen=0;
+   for(let j=3;j<len-3;j++){
+    const u=Math.round(ox+j*dx),v=Math.round(oy+j*dy);
+    if(u<Math.abs(sx)||v<Math.abs(sy)||u>=w-Math.abs(sx)||v>=h-Math.abs(sy))continue;
+    seen++;
+    const k=v*w+u;
+    const l=gray[k-s],m=gray[k],r=gray[k+s];
+    if(Math.abs(l-r)>38)continue;
+    if((m>175&&m-Math.max(l,r)>60)||(Math.min(l,r)>165&&Math.min(l,r)-m>60)){
+     j+=2;if(++hits>=5)break;
+    }
+   }
+   if(!seen)break;
+   if(hits>=5&&++rows>=2)return true;
+  }
  }
  return false;
 }
@@ -214,7 +255,8 @@ function locate(input,canvas,allowPartial=false){
  if(Math.min(W,H)<50)return null;
  if(canvas.width!==W||canvas.height!==H){canvas.width=W;canvas.height=H}
  const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(input,0,0,W,H);
- return paperCorners(ctx.getImageData(0,0,W,H).data,W,H,allowPartial);
+ const pixels=ctx.getImageData(0,0,W,H).data,points=paperCorners(pixels,W,H,allowPartial);
+ return points&&safeOutline(pixels,W,H,points)?points:null;
 }
 // A close-up can have one or two paper edges outside the frame. Fit the visible
 // outer edges independently; do not substitute a printed table for a missing edge.
@@ -343,20 +385,31 @@ function clippedSheet(pixels,w,h,mask){
  if(!top&&!right&&!bottom&&!left)return null;
  return [[left,top],[1-right,top],[1-right,1-bottom],[left,1-bottom]];
 }
+// Proposals can come from binary masks. Always check against the actual image.
+function safeOutline(pixels,w,h,points,gray){
+ if(!usableQuad(points,w,h))return false;
+ const p=points.map(([x,y])=>[x*(w-1),y*(h-1)]);
+ if(!gray){
+  gray=new Uint8Array(w*h);
+  for(let k=0,i=0;k<gray.length;k++,i+=4)gray[k]=(77*pixels[i]+150*pixels[i+1]+29*pixels[i+2])>>8;
+ }
+ return !printedFrame(gray,w,h,p)&&!outsideInk(gray,w,h,p);
+}
 // Score proposals against both the foreground mask and the sustained contrast across each side.
 function sheetOutline(canvas,pixels,w,h){
- const prior=sheetMask(canvas),bands=new Uint8ClampedArray(pixels.length);
+ const prior=sheetMask(canvas),bands=new Uint8ClampedArray(pixels.length),luma=new Uint8Array(w*h);
  const at=(x,y)=>prior[4*(Math.floor(y*80/h)*80+Math.floor(x*80/w))];
  for(let y=0,k=0;y<h;y++)for(let x=0;x<w;x++,k+=4){
   const r=pixels[k],g=pixels[k+1],b=pixels[k+2];
   const gray=(77*r+150*g+29*b)/256,sat=Math.max(r,g,b)-Math.min(r,g,b);
+  luma[k>>2]=gray;
   bands[k]=bands[k+1]=bands[k+2]=.44*at(x,y)+.56*(gray-1.6*sat);
  }
  const original=paperCorners(pixels,w,h)??documentEdges(pixels,w,h);
  const candidates=[original,paperCorners(bands,w,h,true,true),paperCorners(bands.map(x=>x>110?255:0),w,h,true,true)];
  let best=null,quality=0;
  for(const points of candidates){
-  if(!points)continue;
+  if(!safeOutline(pixels,w,h,points,luma))continue;
   let supported=0,sum=0;
   for(let side=0;side<4;side++){
    const [x0,y0]=points[side],[x1,y1]=points[(side+1)%4];
@@ -381,7 +434,9 @@ function sheetOutline(canvas,pixels,w,h){
   else if(supported<3||sum<1.6)continue;
   if(sum>quality){quality=sum;best=points}
  }
- return best??clippedSheet(pixels,w,h,prior);
+ if(best)return best;
+ const clipped=clippedSheet(pixels,w,h,prior);
+ return safeOutline(pixels,w,h,clipped,luma)?clipped:null;
 }
 function locateDocument(input,align=false){
  const w=input.naturalWidth||input.width,h=input.naturalHeight||input.height;
@@ -391,7 +446,8 @@ function locateDocument(input,align=false){
  const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(input,0,0,W,H);
  const pixels=ctx.getImageData(0,0,W,H).data;
  const paper=sheetOutline(canvas,pixels,W,H);
- return align?alignContent(pixels,W,H,paper):paper;
+ const points=align?alignContent(pixels,W,H,paper):paper;
+ return usableQuad(points,w,h)?points:null;
 }
 `
 

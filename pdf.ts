@@ -52,13 +52,24 @@ function placement(width: number, height: number, orientation: number) {
   }
 }
 
-export async function imagePDF(count: number, getImage: (index: number) => Promise<Data>): Promise<Data> {
+type ImageSource = (index: number) => Promise<Data>
+
+// Keep only the cross-reference table and the current JPEG's metadata in JS.
+export async function writeImagePDF(count: number, getImage: ImageSource, write: (chunk: Data) => Promise<void>) {
   if (!count) throw new Error('请先添加照片。')
-  const pieces: (string | Uint8Array)[] = [], offsets = [0]
-  let size = 0
-  function append(piece: string | Uint8Array) {
-    pieces.push(piece)
-    size += piece.length
+  const offsets = [0]
+  let size = 0, pending = ''
+  function append(text: string) {
+    pending += text
+    size += text.length
+  }
+  async function flush() {
+    const bytes = new Uint8Array(pending.length)
+    for (let i = 0; i < pending.length; i++) bytes[i] = pending.charCodeAt(i)
+    const data = typeof Data.fromUint8Array === 'function' ? Data.fromUint8Array(bytes) : Data.fromArrayBuffer(bytes.buffer)
+    if (!data) throw new Error('无法生成 PDF。')
+    pending = ''
+    await write(data)
   }
   function object(id: number, value: string) {
     offsets[id] = size
@@ -77,7 +88,9 @@ export async function imagePDF(count: number, getImage: (index: number) => Promi
     const { pageWidth, pageHeight, matrix } = placement(info.width, info.height, info.orientation)
     object(id, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidth} ${pageHeight}] /Resources << /XObject << /Photo ${id + 1} 0 R >> >> /Contents ${id + 2} 0 R >>\nendobj`)
     object(id + 1, `<< /Type /XObject /Subtype /Image /Width ${info.width} /Height ${info.height} /ColorSpace /${info.space} /BitsPerComponent 8 /Filter /DCTDecode /Length ${bytes.length} >>\nstream`)
-    append(bytes)
+    await flush()
+    await write(source)
+    size += bytes.length
     append('\nendstream\nendobj\n')
     const content = `q\n${matrix} cm\n/Photo Do\nQ\n`
     object(id + 2, `<< /Length ${content.length} >>\nstream\n${content}endstream\nendobj`)
@@ -86,17 +99,16 @@ export async function imagePDF(count: number, getImage: (index: number) => Promi
   append(`xref\n0 ${offsets.length}\n0000000000 65535 f \n`)
   for (const n of offsets.slice(1)) append(`${String(n).padStart(10, '0')} 00000 n \n`)
   append(`trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${start}\n%%EOF\n`)
-  const output = new Uint8Array(size)
-  let position = 0
-  for (const part of pieces) {
-    if (typeof part === 'string') {
-      for (let i = 0; i < part.length; i++) output[position++] = part.charCodeAt(i)
-    } else {
-      output.set(part, position)
-      position += part.length
-    }
-  }
-  const data = typeof Data.fromUint8Array === 'function' ? Data.fromUint8Array(output) : Data.fromArrayBuffer(output.buffer)
-  if (!data) throw new Error('无法生成 PDF。')
-  return data
+  await flush()
+  return size
+}
+
+export async function imagePDF(count: number, getImage: ImageSource): Promise<Data> {
+  let output: Data | undefined
+  await writeImagePDF(count, getImage, async chunk => {
+    if (output) output.append(chunk)
+    else output = chunk
+  })
+  if (!output) throw new Error('无法生成 PDF。')
+  return output
 }

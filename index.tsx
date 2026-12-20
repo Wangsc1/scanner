@@ -3,7 +3,7 @@ import {
   LazyVGrid, LazyHStack, Rectangle, ReorderableForEach, RoundedRectangle, ScrollView, Slider, Spacer, SVG, Text, TextField,
   VStack, WebView, ZStack, modifiers, useEffect, useObservable, useRef, useState
 } from 'scripting'
-import { applyEdit, clearDisplayCache, copyText, exportPDF, picture, preparePage, prepareShot, recognize } from './scan'
+import { applyEdit, clearDisplayCache, copyText, exportPDF, pageBytes, picture, preparePage, prepareShot, recognize, sessionBudget } from './scan'
 import { cameraLooks, captureDocuments, defaultScanMode, disposeCamera, type MountFinder, type ReviewBar } from './camera'
 import { detectStill } from './detect'
 import { closeRenderer, editorHTML, filterTitles, modes, modified, renderImages } from './editor'
@@ -114,7 +114,7 @@ function TextRecognition({ pages, index, onChange }: {
           }} />
         <HStack spacing={8} padding={{ vertical: 3 }}>
           {[
-            { title: '复制本页', icon: 'doc.on.doc', action: () => copyText([page]) },
+            { title: '复制本页', icon: 'doc.on.doc', action: () => copyText([page], index + 1) },
             { title: '复制全文', icon: 'doc.on.doc.fill', action: copyAll },
             { title: '重新识别', icon: 'arrow.clockwise', action: retry }
           ].map(item => <Button key={item.title} buttonStyle="borderless" action={() => run(item.action)}>
@@ -150,10 +150,21 @@ function useMainImage(page: Page | undefined, comparing: boolean) {
   const baseOffset = useRef({ x: 0, y: 0 })
   const pinching = useRef(false)
 
-  function resize(value: number, commit: boolean) {
+  function limited(size: Size, scale: number, offset: { x: number, y: number }) {
+    if (!image || scale <= 1) return { x: 0, y: 0 }
+    const fitted = fitImage(image, size)
+    const bound = (v: number, delta: number) => Math.sign(v) * Math.min(Math.abs(v), Math.max(0, delta / 2))
+    return {
+      x: bound(offset.x, fitted.width * scale - size.width),
+      y: bound(offset.y, fitted.height * scale - size.height)
+    }
+  }
+
+  function resize(value: number, commit: boolean, size?: Size) {
     const scale = Math.max(1, Math.min(5, value))
     const ratio = scale === 1 ? 0 : (scale - 1) / Math.max(0.01, baseZoom.current - 1)
-    const next = { x: baseOffset.current.x * ratio, y: baseOffset.current.y * ratio }
+    const base = size ? limited(size, baseZoom.current, baseOffset.current) : baseOffset.current
+    const next = size ? limited(size, scale, { x: base.x * ratio, y: base.y * ratio }) : { x: 0, y: 0 }
     setTransform({ zoom: scale, offset: next })
     if (commit) {
       baseZoom.current = scale
@@ -163,12 +174,8 @@ function useMainImage(page: Page | undefined, comparing: boolean) {
 
   function drag(size: Size, shift: Size, ended: boolean) {
     if (!image || pinching.current || baseZoom.current === 1) return
-    const fitted = fitImage(image, size)
-    const bound = (v: number, delta: number) => Math.sign(v) * Math.min(Math.abs(v), Math.max(0, delta / 2))
-    const next = {
-      x: bound(baseOffset.current.x + shift.width, fitted.width * baseZoom.current - size.width),
-      y: bound(baseOffset.current.y + shift.height, fitted.height * baseZoom.current - size.height)
-    }
+    const base = limited(size, baseZoom.current, baseOffset.current)
+    const next = limited(size, baseZoom.current, { x: base.x + shift.width, y: base.y + shift.height })
     setTransform({ zoom: baseZoom.current, offset: next })
     if (ended) baseOffset.current = next
   }
@@ -180,18 +187,18 @@ function useMainImage(page: Page | undefined, comparing: boolean) {
 
   function gestures(size: Size) {
     return {
-      onTapGesture: { count: 2, perform: () => resize(zoom > 1 ? 1 : 2, true) },
+      onTapGesture: { count: 2, perform: () => resize(zoom > 1 ? 1 : 2, true, size) },
       onDragGesture: zoom > 1 ? {
         coordinateSpace: 'global' as const,
         onChanged: ({ translation }: { translation: Size }) => drag(size, translation, false),
         onEnded: ({ translation }: { translation: Size }) => drag(size, translation, true)
       } : undefined,
       simultaneousGesture: MagnifyGesture(0.02)
-        .onChanged(v => { pinching.current = true; resize(baseZoom.current * v.magnification, false) })
-        .onEnded(v => { resize(baseZoom.current * v.magnification, true); pinching.current = false })
+        .onChanged(v => { pinching.current = true; resize(baseZoom.current * v.magnification, false, size) })
+        .onEnded(v => { resize(baseZoom.current * v.magnification, true, size); pinching.current = false })
     }
   }
-  return { image, zoom, offset, gestures }
+  return { image, zoom, offset: (size: Size) => limited(size, zoom, offset), gestures }
 }
 
 function hasStrength(mode?: Mode) {
@@ -209,7 +216,9 @@ function filterBackground(selected: boolean) {
   </ZStack>
 }
 
-function FilterStrip({ page, choose }: { page: Page, choose: (mode: Mode, strength?: number) => Promise<void> | undefined }) {
+function FilterStrip({ page, choose, busy }: {
+  page: Page, choose: (mode: Mode, strength?: number) => Promise<boolean>, busy: boolean
+}) {
   const [images, setImages] = useState<(UIImage | null)[]>([])
   const selected = page.edits?.mode ?? 'color'
   const strength = page.edits?.strength ?? 0.65
@@ -250,9 +259,15 @@ function FilterStrip({ page, choose }: { page: Page, choose: (mode: Mode, streng
     {hasStrength(selected) ? <HStack>
       <Image systemName="slider.horizontal.3" font={13} foregroundStyle={secondary} />
       <Text font="caption" foregroundStyle={secondary}>强度</Text>
-      <Slider tint={accent} min={0} max={1} step={0.05} value={level}
+      <Slider disabled={busy} tint={accent} min={0} max={1} step={0.05} value={level}
         onChanged={(n: number) => { draft.current = n; setLevel(n) }}
-        onEditingChanged={(editing: boolean) => { if (!editing) return choose(selected, draft.current) }} />
+        onEditingChanged={async (editing: boolean) => {
+          if (editing) return
+          if (!await choose(selected, draft.current)) {
+            draft.current = strength
+            setLevel(strength)
+          }
+        }} />
       <Text font={12} monospacedDigit fontWeight="semibold" foregroundStyle={accent} frame={{ width: 48, height: 24 }}
         background={<RoundedRectangle cornerRadius={8} fill={softFill} />}>{`${Math.round(level * 100)}%`}</Text>
     </HStack> : null}
@@ -441,11 +456,26 @@ function Scanner() {
     setPages(store.value.map(p => p.id === replacement.id ? replacement : p))
   }
 
+  function checkBudget(next: Page[], rollback: Page[] = []) {
+    if (pageBytes(next) > sessionBudget || pageBytes([...rollback, ...next]) > sessionBudget * 1.5) {
+      throw new Error('本次文稿较大，未应用更改。请先分享保存，再分批处理。')
+    }
+  }
+
   async function add(source: 'camera' | 'album') {
     endComparison()
     const next = [...pages]
     const uncorrected: number[] = []
+    const retained: number[] = []
+    let room = sessionBudget - pageBytes(next)
+    let reserved = 0
+    if (room <= 0) throw new Error('本次扫描容量已满，请先分享保存，再分批添加。')
     async function append(raw: Page, points?: number[][] | null, mode: Mode = source === 'camera' ? defaultScanMode : 'color', reviewed?: Edits) {
+      const available = room - reserved
+      if (pageBytes([raw]) > available) {
+        if (raw.original.size > available) return false
+        raw = { ...raw, working: raw.original }
+      }
       if (points === undefined) {
         try { points = await detectStill(raw.working, source === 'album') } catch { points = null }
       }
@@ -463,9 +493,17 @@ function Scanner() {
       } else {
         result = raw
       }
+      if (pageBytes([result]) > available) {
+        if (source !== 'camera') return false
+        // The photos taken here do not have a second copy in the album.
+        retained.push(next.length + 1)
+        result = raw
+      }
+      room -= pageBytes([result])
       next.push(result)
       setPages([...next])
       setSelectedID(result.id)
+      return true
     }
     if (source === 'camera') {
       const session = await captureDocuments(async (web, mount) => {
@@ -473,12 +511,14 @@ function Scanner() {
           element: <Viewfinder web={web} mount={mount} />,
           modalPresentationStyle: 'fullScreen', swipeBackBehavior: 'disabled'
         })
-      })
+      }, Math.min(room, 64 * 1024 * 1024))
       const failed: number[] = []
+      reserved = session.shots.reduce((sum, shot) => sum + shot.jpeg.size, 0)
       for (let i = 0; i < session.shots.length; i++) {
         const shot = session.shots[i]
+        reserved -= shot.jpeg.size
         try {
-          await append(prepareShot(shot.jpeg), shot.points, shot.mode, shot.edits)
+          if (!await append(prepareShot(shot.jpeg), shot.points, shot.mode, shot.edits)) failed.push(i + 1)
         } catch { failed.push(i + 1) }
       }
       if (failed.length) await Dialog.alert({
@@ -487,7 +527,7 @@ function Scanner() {
       })
       if (session.native) {
         const image = await Photos.takePhoto()
-        if (image) await append(preparePage(image))
+        if (image && !await append(preparePage(image))) throw new Error('容量不足，本张照片未加入。请先保存文稿再补拍。')
       }
     } else {
       const items = await Photos.pick({ filter: PHPickerFilter.images(), limit: 0 })
@@ -496,13 +536,17 @@ function Scanner() {
         try {
           const image = await items[i].uiImage()
           if (!image) skipped.push(i + 1)
-          else await append(preparePage(image))
+          else if (!await append(preparePage(image))) {
+            await Dialog.alert({ title: '请分批导入', message: `本次所选第 ${i + 1} 张及以后未加入。已导入的页面保留，请先分享保存。` })
+            break
+          }
         } catch { skipped.push(i + 1) }
       }
       if (skipped.length) await Dialog.alert({
         title: '部分照片未导入', message: `所选照片中第 ${skipped.join('、')} 张无法读取，请检查后重新添加。`
       })
     }
+    if (retained.length) await Dialog.alert({ title: '文稿容量不足', message: `第 ${retained.join('、')} 页已保留拍摄原片，未应用编辑。请核对后再分享。` })
     if (uncorrected.length) await Dialog.alert({ title: '图片处理失败', message: `文稿第 ${uncorrected.join('、')} 页已保留原图。` })
   }
 
@@ -580,25 +624,28 @@ function Scanner() {
   async function apply(edits?: Edits) {
     endComparison()
     const next = await processed(page, edits)
+    checkBudget(pages.map(item => item.id === next.id ? next : item))
     update(next)
   }
 
-  function filter(mode: Mode, strength = page.edits?.strength ?? 0.65) {
+  async function filter(mode: Mode, strength = page.edits?.strength ?? 0.65) {
     const batch = count > 1 && allPages
     const same = (p: Page) => (p.edits?.mode ?? 'color') === mode && (p.edits?.strength ?? 0.65) === strength
-    if (lock.current) return
+    if (lock.current) return false
     endComparison()
-    if (batch ? pages.every(same) : same(page)) return
-    return run(async () => {
+    if (batch ? pages.every(same) : same(page)) return true
+    await run(async () => {
       const settings = (p: Page) => ({ ...modified(p.edits, mode), strength })
       if (!batch) return apply(settings(page))
       const next = pages.slice()
       for (let i = 0; i < count; i++) {
         if (same(pages[i])) continue
         next[i] = await processed(pages[i], settings(pages[i]))
+        checkBudget(next, pages)
       }
       setPages(next)
     })
+    return batch ? store.value.every(same) : store.value.some(p => p.id === page.id && same(p))
   }
 
   async function startCrop(erase = false) {
@@ -624,7 +671,13 @@ function Scanner() {
         })
       }
     } finally { web.dispose() }
-    if (result.edits) await apply(erase ? result.edits : { ...result.edits, crop: 'manual' })
+    if (!result.edits) return
+    if (!erase) {
+      const previous = page.edits ?? modified(undefined, 'color')
+      if (result.edits.points.every(([x, y], i) =>
+        Math.hypot(x - previous.points[i][0], y - previous.points[i][1]) < 1e-7)) return
+    }
+    await apply(erase ? result.edits : { ...result.edits, crop: 'manual' })
   }
 
   async function close() {
@@ -689,7 +742,7 @@ function Scanner() {
                     shadow={{ color: 'rgba(0,0,0,0.12)', radius: 5, x: 0, y: 2 }} />
                   return <VStack frame={{ ...bounds, alignment: 'center' }} clipped={zoomed}>
                     <ZStack alignment="topLeading" frame={frame}>
-                      {zoomed ? <ZStack frame={frame} scaleEffect={viewer.zoom} offset={viewer.offset}>
+                      {zoomed ? <ZStack frame={frame} scaleEffect={viewer.zoom} offset={viewer.offset(bounds)}>
                         {base}
                       </ZStack> : base}
                       {gestures ? <Rectangle fill="clear" frame={frame} contentShape={{ type: 'rect' }}
@@ -739,7 +792,7 @@ function Scanner() {
               </HStack>
             </Button> : null}
           </HStack> : null}
-          <FilterStrip key={page.id} page={page} choose={filter} />
+          <FilterStrip key={page.id} page={page} choose={filter} busy={busy} />
           <Rectangle fill={hairline} frame={{ height: 0.5 }} />
           <VStack frame={{ height: 46 }}>
             <GeometryReader>{({ size }: { size: Size }) => {

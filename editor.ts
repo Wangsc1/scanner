@@ -590,16 +590,38 @@ function tableMesh(src,w,h,mapping,bounds,trend,W,H){
  }
  return alignText(gray,cols,rows,tableField(gray,cols,rows));
 }
-function geometry(limit){
+// Rasterize manual edits separately from the pixels used for fitting. Project only
+// a one-bit coverage mask, never a full-size map of source coordinates.
+function strokeSampler(w,h,W,H,overlay){
+ if(!edits.strokes?.length)return null;
+ const scale=Math.min(1,1536/Math.max(w,h)),canvas=document.createElement('canvas');
+ const cols=canvas.width=Math.max(1,Math.round(w*scale)),rows=canvas.height=Math.max(1,Math.round(h*scale));
+ const c=canvas.getContext('2d');paint(c,edits.strokes,cols,rows);
+ const mask=c.getImageData(0,0,cols,rows).data;canvas.width=canvas.height=1;
+ const bits=overlay.bits=new Uint8Array(Math.ceil(W*H/8));
+ return (i,x,y)=>{
+  const u=Math.min(cols-1,Math.floor((x+.5)*cols/w)),v=Math.min(rows-1,Math.floor((y+.5)*rows/h));
+  if(!mask[(v*cols+u)*4+3])return false;
+  bits[i>>3]|=1<<(i&7);return true;
+ };
+}
+function geometry(limit,overlay={}){
  const w=source.width,h=source.height,ctx=source.getContext('2d');
  let mapping=straightFrame(w,h);
- const fullSheet=edits.crop==='checked'&&edits.mode==='hd'&&limit>300;
+ const fullSheet=edits.crop==='checked'&&edits.mode==='hd'&&limit>300&&Math.min(w,h)>=300;
  if(!mapping&&fullSheet)mapping={a:w-1,b:0,d:0,e:h-1,g:0,t:0,x0:0,y0:0,width:w,height:h};
  if(!mapping){
   const k=Math.min(1,limit/Math.max(w,h)),W=Math.max(1,Math.round(w*k)),H=Math.max(1,Math.round(h*k));
-  if(k===1)return ctx.getImageData(0,0,W,H);
-  const thumb=document.createElement('canvas');thumb.width=W;thumb.height=H;
-  const input=thumb.getContext('2d');input.drawImage(source,0,0,W,H);return input.getImageData(0,0,W,H);
+  let input=ctx;
+  if(k!==1){
+   const thumb=document.createElement('canvas');thumb.width=W;thumb.height=H;
+   input=thumb.getContext('2d');input.drawImage(source,0,0,W,H);
+  }
+  const out=input.getImageData(0,0,W,H),cover=strokeSampler(w,h,W,H,overlay);
+  if(cover)for(let y=0,i=0;y<H;y++)for(let x=0;x<W;x++,i++){
+   if(cover(i,(x+.5)*w/W-.5,(y+.5)*h/H-.5))out.data.fill(255,4*i,4*i+4);
+  }
+  return out;
  }
  const {a,b,d,e,g,t,x0,y0,width,height}=mapping;
  const k=Math.min(1,limit/Math.max(width,height),Math.sqrt(12582912/(width*height)));
@@ -614,7 +636,7 @@ function geometry(limit){
  const [top,right,bottom,left]=bounds;
  const trend=pageTrend(bounds);
  const mesh=edits.crop==='auto'||fullSheet?tableMesh(src,w,h,mapping,bounds,trend,W,H):null;
- const size=mesh?mesh.N:0;
+ const size=mesh?mesh.N:0,cover=strokeSampler(w,h,W,H,overlay);
  for(let y=0,i=0;y<H;y++){
   const v=y*dv;
   const row=v*(size-1),j=Math.min(size-2,row|0),blend=row-j;
@@ -637,7 +659,7 @@ function geometry(limit){
     }else{U+=X;V+=Y}
    }
    const inv=1/(g*U+t*V+1),X=(a*U+b*V+x0)*inv,Y=(d*U+e*V+y0)*inv;
-   if(X<-.5||Y<-.5||X>w-.5||Y>h-.5){dst[i]=dst[i+1]=dst[i+2]=dst[i+3]=255;continue}
+   if(X<-.5||Y<-.5||X>w-.5||Y>h-.5||cover&&cover(i>>2,X,Y)){dst[i]=dst[i+1]=dst[i+2]=dst[i+3]=255;continue}
    const l=X|0,m=Y|0,fx=Math.max(0,X-l),fy=Math.max(0,Y-m),A=4*(m*w+l),B=A+(l<w-1?4:0),C=A+(m<h-1?4*w:0),D=C+B-A;
    const wa=(1-fx)*(1-fy),wb=fx*(1-fy),wc=(1-fx)*fy,wd=fx*fy;
    for(let j=0;j<3;j++)dst[i+j]=wa*src[A+j]+wb*src[B+j]+wc*src[C+j]+wd*src[D+j];
@@ -646,10 +668,21 @@ function geometry(limit){
  }
  return out;
 }
-function rectify(limit){
- const out=geometry(limit);
- enhance(out.data,out.width,out.height,edits.mode,edits.strength??.65);
+function applyFilter(out,mode,overlay){
+ enhance(out.data,out.width,out.height,mode,edits.strength??.65);
+ // The overlay is always white, even under inversion or local color correction.
+ const bits=overlay.bits;
+ if(bits&&mode!=='color')for(let k=0;k<bits.length;k++){
+  if(!bits[k])continue;
+  for(let j=0;j<8;j++)if(bits[k]&(1<<j)){
+   const i=(8*k+j)*4;out.data[i]=out.data[i+1]=out.data[i+2]=255;
+  }
+ }
  return out;
+}
+function rectify(limit){
+ const overlay={};
+ return applyFilter(geometry(limit,overlay),edits.mode,overlay);
 }
 function paint(c,lines,w,h){
  c.save();c.setTransform(1,0,0,1,0,0);c.lineJoin='round';c.lineCap='round';c.strokeStyle='#fff';c.lineWidth=Math.max(2,Math.min(w,h)*.034);
@@ -785,22 +818,11 @@ const clamp=(n,m)=>Math.max(0,Math.min(n,m));
 ${kernel}
 img.src='data:image/jpeg;base64,'+base64;
 await img.decode();orient();
-const shared=filters.length>1?geometry(limit):null;
+const overlay={},shared=geometry(limit,overlay);
+source.width=source.height=1;
 return filters.map((mode,index)=>{
- edits.mode=mode;
- const manual=mode==='erase' && edits.strokes?.length;
- let pixels;
- if(manual){
-  paint(source.getContext('2d'),edits.strokes,source.width,source.height);
-  pixels=rectify(limit);
- }else if(!shared){
-  pixels=rectify(limit);
- }else if(mode==='color'){
-  pixels=shared;
- }else{
-  pixels=index===filters.length-1 ? shared : new ImageData(new Uint8ClampedArray(shared.data),shared.width,shared.height);
-  enhance(pixels.data,pixels.width,pixels.height,mode,edits.strength??.65);
- }
+ const pixels=mode==='color'||index===filters.length-1 ? shared : new ImageData(new Uint8ClampedArray(shared.data),shared.width,shared.height);
+ applyFilter(pixels,mode,overlay);
  if(out.width!==pixels.width||out.height!==pixels.height){out.width=pixels.width;out.height=pixels.height}
  out.getContext('2d').putImageData(pixels,0,0);
  const jpeg=out.toDataURL('image/jpeg',limit>900 ? .98 : .94).split(',')[1];
@@ -823,7 +845,7 @@ export function closeRenderer() {
 export async function renderImages(source: Data, edits: Edits, target: 'full' | 'display' | 'samples' = 'full') {
   const display = target === 'display'
   const key = display ? JSON.stringify(edits) : ''
-  const transformed = edits.turns !== 0 || edits.points.some(([x, y], i) =>
+  const transformed = !!edits.strokes?.length || (edits.crop === 'checked' && edits.mode === 'hd') || edits.turns !== 0 || edits.points.some(([x, y], i) =>
     Math.abs(x - (i === 1 || i === 2 ? 1 : 0)) > 1e-6 || Math.abs(y - (i >= 2 ? 1 : 0)) > 1e-6)
   if (display && !transformed && edits.mode === 'color') return [source]
   const needsBase = display && edits.mode !== 'color' && transformed
@@ -938,10 +960,30 @@ function drawHandles(){
   circle.setAttribute('cx',x);circle.setAttribute('cy',y);circle.setAttribute('r',radius);
  }
 }
-function point(e){const r=surface.getBoundingClientRect();return [clamp((e.clientX-r.left)/r.width,1),clamp((e.clientY-r.top)/r.height,1)]}
+function erasePoint(e){
+ const r=surface.getBoundingClientRect();
+ if(!r.width||!r.height)return;
+ const x=(e.clientX-r.left)/r.width,y=(e.clientY-r.top)/r.height;
+ const inside=x>=0&&x<=1&&y>=0&&y<=1;
+ if(!line){
+  if(!inside)return;
+  line=[[x,y]];edits.strokes.push(line);
+  paint(display.getContext('2d'),[line],display.width,display.height);
+  return;
+ }
+ // Intersect the last segment with the image, then break the path until re-entry.
+ const prev=line[line.length-1],[a,b]=prev,dx=x-a,dy=y-b;
+ const t=Math.min(x<0?-a/dx:x>1?(1-a)/dx:1,y<0?-b/dy:y>1?(1-b)/dy:1);
+ const next=[clamp(a+t*dx,1),clamp(b+t*dy,1)];
+ line.push(next);paint(display.getContext('2d'),[[prev,next]],display.width,display.height);
+ if(!inside)line=null;
+}
 main.onpointerdown=e=>{
  if(!e.isPrimary||pointer!==null)return;
- if(erasing&&ready){if(e.target!==display||!e.isPrimary)return;main.setPointerCapture(e.pointerId);line=[point(e)];edits.strokes.push(line);paint(display.getContext('2d'),[line],display.width,display.height);return}
+ if(erasing&&ready){
+  if(e.target!==display)return;
+  pointer=e.pointerId;main.setPointerCapture(pointer);erasePoint(e);return;
+ }
  if(preview||!ready)return;const r=surface.getBoundingClientRect();let best=44;
  edits.points.forEach(([x,y],i)=>{const d=Math.hypot(e.clientX-r.left-x*r.width,e.clientY-r.top-y*r.height);if(d<best){best=d;drag=i}});
  if(drag>=0){
@@ -951,7 +993,7 @@ main.onpointerdown=e=>{
  }
 };
 main.onpointermove=e=>{
- if(erasing&&line&&e.isPrimary){const prev=line[line.length-1],next=point(e);line.push(next);paint(display.getContext('2d'),[[prev,next]],display.width,display.height);return}
+ if(erasing&&pointer===e.pointerId){erasePoint(e);return}
  if(drag<0||pointer!==e.pointerId||!grab)return;
  const r=surface.getBoundingClientRect(),p=edits.points.slice();
  p[drag]=[clamp((e.clientX-r.left-grab.x)/r.width,1),clamp((e.clientY-r.top-grab.y)/r.height,1)];
@@ -1007,7 +1049,13 @@ const $=s=>document.querySelector(s), main=$('main'), surface=$('#surface'), han
 const img=new Image(), source=document.createElement('canvas');
 const edits=${JSON.stringify(previous || { points: [[0,0],[1,0],[1,1],[0,1]], turns: 0, mode: 'color' })};
 const erasing=${erasing};
-if(!erasing)edits.crop='manual';
+const initialPoints=JSON.stringify(edits.points),initialCrop=edits.crop;
+function updateCrop(){
+ if(erasing)return;
+ if(JSON.stringify(edits.points)!==initialPoints)edits.crop='manual';
+ else if(initialCrop)edits.crop=initialCrop;
+ else delete edits.crop;
+}
 function toggleLabel(title,path){
  $('#toggle span').textContent=title;$('#toggleIcon').setAttribute('d',path);
 }
@@ -1017,22 +1065,25 @@ ${kernel}
 function render(){
  if(!ready)return;
  if(erasing){
-  const k=Math.min(1,1000/Math.max(source.width,source.height));display.width=Math.round(source.width*k);display.height=Math.round(source.height*k);
+  const k=Math.min(1,1000/Math.max(source.width,source.height));display.width=Math.max(1,Math.round(source.width*k));display.height=Math.max(1,Math.round(source.height*k));
   const c=display.getContext('2d'),w=display.width,h=display.height;c.drawImage(source,0,0,w,h);
   const img=c.getImageData(0,0,w,h);enhance(img.data,w,h,'erase',.65);c.putImageData(img,0,0);paint(c,edits.strokes,w,h);size();return;
  }
- if(preview&&edits.mode==='erase'&&edits.strokes?.length)paint(source.getContext('2d'),edits.strokes,source.width,source.height);
+ updateCrop();
  const out=preview?rectify(1000):source;
- if(preview&&edits.strokes?.length)orient();
  display.width=out.width;display.height=out.height;const c=display.getContext('2d');
- if(preview)c.putImageData(out,0,0);else c.drawImage(source,0,0);
+ if(preview)c.putImageData(out,0,0);
+ else{
+  c.drawImage(source,0,0);
+  if(edits.strokes?.length)paint(c,edits.strokes,display.width,display.height);
+ }
  if(preview)toggleLabel('调整四角','M3 8V3H8M16 3H21V8M21 16V21H16M8 21H3V16M8 8H16V16H8Z');
  else toggleLabel('预览','M1.5 12Q12 -4 22.5 12Q12 28 1.5 12ZM15 12A3 3 0 1 1 9 12A3 3 0 1 1 15 12');
 
  size();
 }
-$('#toggle').onclick=()=>{if(erasing)edits.strokes.pop();else{endDrag();preview=!preview}render()};
-window.getCropEdits=()=>ready&&valid(edits.points)?edits:null;
+$('#toggle').onclick=()=>{endDrag();if(erasing)edits.strokes.pop();else preview=!preview;render()};
+window.getCropEdits=()=>{updateCrop();return ready&&valid(edits.points)?edits:null};
 if(erasing){
  $('#cancel').onclick=()=>window.webkit.messageHandlers.cancel.postMessage(null);
  $('#apply').onclick=async()=>{
@@ -1053,7 +1104,13 @@ for (const button of document.querySelectorAll('button')) {
   start=null;
  },{passive:false});
 }
-img.onload=()=>{orient();ready=true;render();stage.hidden=true};img.onerror=()=>stage.textContent='图片读取失败，请关闭后重试';
+function loadFailed(){
+ ready=false;stage.hidden=true;surface.hidden=true;$('#toggle').disabled=true;
+ if(erasing)$('#apply').disabled=true;
+ main.append('图片读取失败，请关闭后重试');
+}
+img.onload=()=>{try{orient();ready=true;render();stage.hidden=true}catch{loadFailed()}};
+img.onerror=loadFailed;
 new ResizeObserver(()=>{if(ready)size()}).observe(main);
 img.src='data:image/jpeg;base64,${base64}';
 </script></body></html>`
