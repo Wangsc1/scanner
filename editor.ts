@@ -620,6 +620,8 @@ export async function renderImages(source: Data, edits: Edits, target: 'full' | 
 export const cropControls = `
 let preview=false, drag=-1, ready=false, line=null, pointer=null, grab=null;
 const loupe=$('#loupe');
+const inReview=main.id==='adjustStage';
+let handleFrame=0;
 function drawLoupe(r,p){
  if(drag<0||preview||erasing||!ready||!r.width||!r.height){loupe.hidden=true;return}
  const [x,y]=p[drag],cx=r.left+x,cy=r.top+y,area=main.getBoundingClientRect();
@@ -661,14 +663,22 @@ function valid(p){
  return p.every(([x,y],i)=>{const [a,b]=p[(i+1)%4],[u,v]=p[(i+2)%4];return (a-x)*(v-b)-(b-y)*(u-a)>.002 && Math.hypot(a-x,b-y)>.025});
 }
 function size(){
- const k=Math.max(.01,Math.min((main.clientWidth-38)/display.width,(main.clientHeight-38)/display.height));
+ const margin=inReview?0:38;
+ const k=Math.max(.01,Math.min((main.clientWidth-margin)/display.width,(main.clientHeight-margin)/display.height));
  surface.style.width=display.width*k+'px';surface.style.height=display.height*k+'px';drawHandles();
 }
 function drawHandles(){
  handles.style.display=preview||erasing?'none':'block';if(preview||erasing){loupe.hidden=true;return}
  const r=surface.getBoundingClientRect(),p=edits.points.map(([x,y])=>[x*r.width,y*r.height]);
  drawLoupe(r,p);
- handles.innerHTML='<path fill="#0008" fill-rule="evenodd" d="M0 0 H'+r.width+' V'+r.height+' H0 Z M'+p.join(' L')+' Z"/><polygon points="'+p.join(' ')+'" stroke="#51edd7" stroke-width="2" fill="none"/>'+p.map(([x,y],i)=>'<circle cx="'+x+'" cy="'+y+'" r="'+(drag===i?13:10)+'" fill="#fcfffe" stroke="#0a9885" stroke-width="3"/>').join('');
+ if(!handles.childElementCount){
+  handles.innerHTML='<path fill="#0008" fill-rule="evenodd"/><polygon stroke="#51edd7" stroke-width="2" fill="none"/>'+'<circle fill="#fcfffe" stroke="#0a9885" stroke-width="3"/>'.repeat(4);
+ }
+ handles.children[0].setAttribute('d','M0 0 H'+r.width+' V'+r.height+' H0 Z M'+p.join(' L')+' Z');
+ handles.children[1].setAttribute('points',p.join(' '));
+ for(let i=0;i<4;i++){
+  const circle=handles.children[i+2];circle.setAttribute('cx',p[i][0]);circle.setAttribute('cy',p[i][1]);circle.setAttribute('r',drag===i?13:10);
+ }
 }
 function point(e){const r=surface.getBoundingClientRect();return [clamp((e.clientX-r.left)/r.width,1),clamp((e.clientY-r.top)/r.height,1)]}
 main.onpointerdown=e=>{
@@ -687,10 +697,15 @@ main.onpointermove=e=>{
  if(drag<0||pointer!==e.pointerId||!grab)return;
  const r=surface.getBoundingClientRect(),p=edits.points.slice();
  p[drag]=[clamp((e.clientX-r.left-grab.x)/r.width,1),clamp((e.clientY-r.top-grab.y)/r.height,1)];
- if(valid(p)){edits.points=p;drawHandles()}
+ if(valid(p)){
+  edits.points=p;
+  if(!inReview)drawHandles();
+  else if(!handleFrame)handleFrame=requestAnimationFrame(()=>{handleFrame=0;drawHandles()});
+ }
 };
 function endDrag(e){
  if(e&&pointer!==null&&e.pointerId!==pointer)return;
+ if(handleFrame){cancelAnimationFrame(handleFrame);handleFrame=0}
  pointer=null;grab=null;line=null;drag=-1;loupe.hidden=true;drawHandles();
 }
 main.onpointerup=main.onpointercancel=main.onlostpointercapture=endDrag;

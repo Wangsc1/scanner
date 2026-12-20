@@ -1,7 +1,7 @@
 {
   "name": "scanner",
   "localizedNames": {"zh":"scanner","en":"scanner"},
-  "version": "1.13.0",
+  "version": "1.14.0",
   "description": "主页高清缩放、离线文稿分割、曲边精定位与表格拉直、拍照高清预览编辑、智能高清白底黑字、连续拍照，支持导入图片、四角校正、旋转、十种本地滤镜和点按或长按对比。导出多页 A4 PDF，识别并校对中英文，复制单页或全文。",
   "localizedDescriptions": {},
   "icon": "doc.viewfinder",
