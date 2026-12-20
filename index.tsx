@@ -779,7 +779,11 @@ function Scanner() {
             {adjusting ? <HStack spacing={8} frame={{ maxWidth: 'infinity', height: 44 }}>
               {count === 1 ? navigation : null}
               {page.edits?.mode === 'erase'
-                ? <Button title="手动擦除" systemImage="eraser" buttonStyle="borderless" action={() => run(() => startCrop(true))} />
+                ? <Button buttonStyle="plain" action={() => run(() => startCrop(true))}>
+                  <VStack frame={pageActionFrame} contentShape={{ type: 'rect' }}>
+                    <Image systemName="eraser" font={17} foregroundStyle="primary" accessibilityLabel="手动擦除" />
+                  </VStack>
+                </Button>
                 : <FilterStrength key={`${page.id}:${page.edits?.mode}`} page={page} choose={filter} busy={busy} />}
             </HStack> : navigation}
             {adjusting ? null : <Spacer />}

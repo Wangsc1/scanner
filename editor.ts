@@ -1022,9 +1022,8 @@ export function editorHTML(base64: string, previous?: Edits, erasing = false) {
 html,body{overflow:hidden;overscroll-behavior:none}
 body.crop,body.erase{position:fixed;inset:0;touch-action:none}
 body.crop,body.erase{color-scheme:light dark;background:#f2f2f7;color:#1c1c1e;padding:12px 16px max(16px,env(safe-area-inset-bottom))}
-main,#stage{background:white;border-radius:18px}
-main,footer button{box-shadow:inset 0 0 0 .5px #3c3c4319,0 3px 9px #0000000b}
-#surface{box-shadow:0 2px 6px #0002}
+main,#stage{background:inherit}
+footer button{box-shadow:inset 0 0 0 .5px #3c3c4319,0 3px 9px #0000000b}
 #loupe{position:fixed;pointer-events:none;z-index:4;border-radius:50%;box-shadow:0 0 0 2px #fff,0 0 0 3px #0002,0 5px 16px #0003}
 @media(prefers-color-scheme:dark){#loupe{box-shadow:0 0 0 2px #888,0 5px 18px #0009}}
 button{background:white;font-size:16px;font-weight:500;min-height:46px;border-radius:15px}
@@ -1032,10 +1031,8 @@ button{background:white;font-size:16px;font-weight:500;min-height:46px;border-ra
 #toggle>*{pointer-events:none}
 #toggle svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
 #apply{background:#007567;color:white}
-@media(prefers-color-scheme:dark){body.crop,body.erase{background:#000;color:#fff}main,#stage,button{background:#1c1c1e}main,footer button{box-shadow:inset 0 0 0 .5px #ffffff1c}#toggle{color:#67e2c6}#apply{background:#006e62}}
+@media(prefers-color-scheme:dark){body.crop,body.erase{background:#000;color:#fff}button{background:#1c1c1e}footer button{box-shadow:inset 0 0 0 .5px #ffffff1c}#toggle{color:#67e2c6}#apply{background:#006e62}}
 body.crop{padding:0 0 max(12px,env(safe-area-inset-bottom))}
-.crop main,.crop #stage{background:inherit;border-radius:0;box-shadow:none}
-.crop #surface{box-shadow:none}
 .crop footer{padding:0 16px}
 .crop #handles path{fill:#0004}
 </style></head><body class="${erasing ? 'erase' : 'crop'}">
