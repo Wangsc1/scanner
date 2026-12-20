@@ -5,7 +5,11 @@ export const defaultScanMode: Mode = 'hd'
 
 export type Shot = { jpeg: Data, points: number[][] | null, mode: Mode, edits?: Edits }
 
+export type ReviewBar = { adjusting: boolean, mode: Mode, compact: boolean, height: number, top: number, bottom: number }
+type ReviewListener = (bar: ReviewBar | null) => void
+
 type Session = {
+  review?: ReviewListener
   shots: Shot[]
   action?: string
   dismiss?: () => void
@@ -50,6 +54,11 @@ async function openFinder() {
     session.shots.pop()
     return true
   })
+  await web.addScriptMessageHandler('reviewBar', (bar: ReviewBar | null) => {
+    if (!session?.review || session.action || web !== finder) return false
+    session.review(bar)
+    return true
+  })
   await web.addScriptMessageHandler('exitCamera', (action: string) => {
     if (!session || session.action || web !== finder) return
     session.action = action
@@ -60,15 +69,16 @@ async function openFinder() {
   return web
 }
 
-export type MountFinder = (dismiss: () => void) => void
+export type MountFinder = (dismiss: () => void, review?: ReviewListener) => void
 
 export async function captureDocuments(present: (web: WebViewController, mount: MountFinder) => Promise<void>) {
   const current: Session = { shots: [] }
   session = current
   try {
     const web = await openFinder()
-    await present(web, dismiss => {
+    await present(web, (dismiss, review) => {
       if (session !== current || current.dismiss) return
+      current.review = review
       current.dismiss = dismiss
       web.evaluateJavaScript('window.openScanner(); return true').catch(() => {
         if (session !== current || current.action) return
@@ -112,6 +122,7 @@ nav .round{width:50px;height:50px}nav button.on .round{color:#ffdc58;border-colo
 #fly{position:absolute;inset:0;pointer-events:none;z-index:1;opacity:0;object-fit:contain;transform-origin:top left}
 #review{position:absolute;inset:0;z-index:3;isolation:isolate;contain:layout paint;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:12px;background:radial-gradient(ellipse at 12% 100%,#e0e4eb,transparent 58%),linear-gradient(160deg,#f3f4f8,#e8e9ee 63%,#f4f5f8);color:#141416;padding:max(14px,calc(env(safe-area-inset-top) + 6px)) env(safe-area-inset-right) max(16px,env(safe-area-inset-bottom)) env(safe-area-inset-left);--glass:#ffffff75;--rim:#ffffffee;--shadow:#26334824;--line:#11162422;--glint:#ffffffbf;--active:#50556119;--menu:#f8f9fbee;--solid:#f5f5f7}
 body.reviewing>main,body.reviewing>header,body.reviewing>footer,body.reviewing>#fly{visibility:hidden}
+#review.nativeBar #reviewTop,#review.nativeBar #reviewBottom{visibility:hidden;pointer-events:none}
 #reviewPhoto{position:relative;min-width:0;min-height:0;isolation:isolate;overflow:hidden}
 #review img{will-change:transform;position:absolute;inset:0;height:100%;width:100%;object-fit:contain;display:block;transform-origin:50% 50%}
 #reviewTop{display:flex;justify-content:space-between;align-items:center;padding:0 16px;z-index:1}
@@ -133,7 +144,7 @@ body.reviewing>main,body.reviewing>header,body.reviewing>footer,body.reviewing>#
 #review.adjusting{grid-template-rows:auto minmax(0,1fr);background:#f2f2f7}
 #adjustStage{position:relative;display:grid;place-items:center;touch-action:none;min-height:0}
 #surface{position:absolute;touch-action:none}#display,#handles{display:block;width:100%;height:100%}#handles{position:absolute;inset:0;overflow:visible}
-#handles circle{stroke:white;stroke-width:1.35;fill:#ffffff14}#handles polygon{stroke:#fff;stroke-width:1.3}#handles path{fill:#0004}
+#handles path{fill:#0004}
 #loupe{position:fixed;pointer-events:none;z-index:4;border-radius:50%;box-shadow:0 0 0 2px white,0 4px 14px #0003}
 #review[aria-busy=true] #adjustStage{pointer-events:none}#captureError{z-index:4}
 @media(prefers-color-scheme:dark){#review{background:radial-gradient(ellipse at 0% 100%,#252933,transparent 60%),#101013;color:#fafafa;--glass:#292a2ecc;--glint:#ffffff24;--rim:#ffffff61;--shadow:#0008;--line:#ffffff2e;--active:#ffffff20;--menu:#232427ec;--solid:#242428}#review.adjusting{background:#121215}}
@@ -345,6 +356,32 @@ function motion(el,frames,duration=210){
  if(!el.animate||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
  el.animate(frames,{duration,easing:'cubic-bezier(.2,.8,.2,1)'});
 }
+// Keep the HTML controls available until the native overlay actually mounts.
+let lastBar='';
+function syncBar(){
+ if(!bridge.reviewBar)return;
+ const visible=!closed&&!review.hidden&&$('#sheet').hidden;
+ const style=visible?getComputedStyle(review):null;
+ const state=visible?{adjusting:review.classList.contains('adjusting'),mode:latest.edits.mode,compact:innerHeight<=460,
+  height:innerHeight,top:parseFloat(style.paddingTop),bottom:parseFloat(style.paddingBottom)}:null;
+ const key=JSON.stringify(state);if(key===lastBar)return;
+ lastBar=key;
+ if(!visible)review.classList.remove('nativeBar');
+ bridge.reviewBar.postMessage(state).then(accepted=>{
+  if(!accepted&&key===lastBar)review.classList.remove('nativeBar');
+ }).catch(()=>{if(key===lastBar)review.classList.remove('nativeBar')});
+}
+window.reviewControl=action=>{
+ if(closed||review.hidden||!$('#sheet').hidden)return false;
+ if(action==='ready'){review.classList.add('nativeBar');lookPicker(false);return true}
+ if(action==='fallback'){review.classList.remove('nativeBar');return true}
+ if(action==='back')$('#back').click();
+ else if(corners.open){if(action==='applyCorners')$('#applyCorners').click()}
+ else if(['color','hd','gray','ink'].includes(action))queueEdit(false,action);
+ else if(['adjust','rotate','remove'].includes(action))$('#'+action).click();
+ return true;
+};
+window.addEventListener('resize',syncBar);
 function lookPicker(show){
  const opening=show&&choices.hidden;
  choices.hidden=!show;
@@ -356,7 +393,7 @@ function showDialog(remove){
  removing=remove;
  $('#sheet strong').textContent=remove?'删除这一页？':'放弃扫描件？';
  $('#question').textContent=remove?'将移除本次拍摄的第 '+pages+' 页。':'确定要放弃本次拍摄的 '+pages+' 页吗？';
- $('#discard').textContent=remove?'删除':'放弃';$('#sheet').hidden=false;
+ $('#discard').textContent=remove?'删除':'放弃';$('#sheet').hidden=false;syncBar();
 }
 async function reviewAction(fn){
  if(busy||closed)return;
@@ -535,7 +572,7 @@ function queueEdit(rotate,mode){
 function displayReview(item,rendered){
  const opening=review.hidden;
  latest=item;reviewImage.src=rendered.url;$('#recent img').src=rendered.thumbnail;
- document.body.classList.add('reviewing');review.hidden=false;lookPicker(false);
+ document.body.classList.add('reviewing');review.hidden=false;lookPicker(false);syncBar();
  if(opening){
   motion($('#reviewPhoto'),[{opacity:.4,transform:'scale(.95)'},{opacity:1,transform:'none'}]);
   motion($('#reviewBottom'),[{opacity:0,transform:'translateY(12px)'},{opacity:1,transform:'none'}]);
@@ -551,7 +588,7 @@ const corners=(()=>{
  let edits;
  ${cropControls}
  function toggle(open){
-  review.classList.toggle('adjusting',open);
+  review.classList.toggle('adjusting',open);syncBar();
   ready=open;main.hidden=!open;$('#reviewPhoto').hidden=open;$('#reviewBottom').hidden=open;$('#applyCorners').hidden=!open;
   $('#back').setAttribute('aria-label',open?'取消调整':'返回拍摄');
   if(open){size();motion(main,[{opacity:.6},{opacity:1}],160)}
@@ -569,7 +606,7 @@ const corners=(()=>{
 })();
 function closeReview(){
  if(corners.open)corners.cancel();
- document.body.classList.remove('reviewing');review.hidden=true;reviewImage.removeAttribute('src');lookPicker(false);$('#captureError').hidden=true;
+ document.body.classList.remove('reviewing');review.hidden=true;syncBar();reviewImage.removeAttribute('src');lookPicker(false);$('#captureError').hidden=true;
 }
 async function removePage(){
  const count=pages;
@@ -602,9 +639,9 @@ $('#rotate').onclick=()=>queueEdit(true);
 $('#remove').onclick=()=>{if(!busy){lookPicker(false);showDialog(true)}};
 $('#discard').onclick=()=>{
  $('#sheet').hidden=true;
- if(removing)reviewAction(removePage);else exit('cancel');
+ if(removing)reviewAction(removePage).finally(syncBar);else exit('cancel');
 };
-$('#keep').onclick=()=>{$('#sheet').hidden=true;reset()};
+$('#keep').onclick=()=>{$('#sheet').hidden=true;reset();syncBar()};
 $('#shutter').onclick=()=>capture(false);$('#done').onclick=()=>exit('done');
 window.addEventListener('resize',layout);video.addEventListener('resize',layout);
 window.addEventListener('pagehide',release);document.addEventListener('visibilitychange',()=>{if(document.hidden){release();$('#shutter').disabled=true;$('#torch').disabled=true;}else if(!stream&&!closed)start()});

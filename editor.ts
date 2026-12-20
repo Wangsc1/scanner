@@ -663,7 +663,7 @@ function valid(p){
  return p.every(([x,y],i)=>{const [a,b]=p[(i+1)%4],[u,v]=p[(i+2)%4];return (a-x)*(v-b)-(b-y)*(u-a)>.002 && Math.hypot(a-x,b-y)>.025});
 }
 function size(){
- const margin=inReview?0:38;
+ const margin=erasing?38:0;
  const k=Math.max(.01,Math.min((main.clientWidth-margin)/display.width,(main.clientHeight-margin)/display.height));
  surface.style.width=display.width*k+'px';surface.style.height=display.height*k+'px';drawHandles();
 }
@@ -672,12 +672,17 @@ function drawHandles(){
  const r=surface.getBoundingClientRect(),p=edits.points.map(([x,y])=>[x*r.width,y*r.height]);
  drawLoupe(r,p);
  if(!handles.childElementCount){
-  handles.innerHTML='<path fill="#0008" fill-rule="evenodd"/><polygon stroke="#51edd7" stroke-width="2" fill="none"/>'+'<circle fill="#fcfffe" stroke="#0a9885" stroke-width="3"/>'.repeat(4);
+  handles.innerHTML='<path fill="#0008" fill-rule="evenodd"/><polygon stroke="#fff" stroke-width="1.3" fill="none"/>'+'<circle fill="#ffffff14" stroke="#fff" stroke-width="1.35"/>'.repeat(4);
  }
  handles.children[0].setAttribute('d','M0 0 H'+r.width+' V'+r.height+' H0 Z M'+p.join(' L')+' Z');
  handles.children[1].setAttribute('points',p.join(' '));
  for(let i=0;i<4;i++){
-  const circle=handles.children[i+2];circle.setAttribute('cx',p[i][0]);circle.setAttribute('cy',p[i][1]);circle.setAttribute('r',drag===i?13:10);
+  const circle=handles.children[i+2],radius=drag===i?13:10;
+  // Keep the touch ring visible at screen edges without moving the crop vertex.
+  const pad=radius+1;
+  const x=clamp(r.left+p[i][0]-pad,innerWidth-2*pad)+pad-r.left;
+  const y=clamp(r.top+p[i][1]-pad,innerHeight-2*pad)+pad-r.top;
+  circle.setAttribute('cx',x);circle.setAttribute('cy',y);circle.setAttribute('r',radius);
  }
 }
 function point(e){const r=surface.getBoundingClientRect();return [clamp((e.clientX-r.left)/r.width,1),clamp((e.clientY-r.top)/r.height,1)]}
@@ -733,6 +738,11 @@ button{background:white;font-size:16px;font-weight:500;min-height:46px;border-ra
 #toggle svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
 #apply{background:#007567;color:white}
 @media(prefers-color-scheme:dark){body.crop,body.erase{background:#000;color:#fff}main,#stage,button{background:#1c1c1e}main,footer button{box-shadow:inset 0 0 0 .5px #ffffff1c}#toggle{color:#67e2c6}#apply{background:#006e62}}
+body.crop{padding:0 0 max(12px,env(safe-area-inset-bottom))}
+.crop main,.crop #stage{background:inherit;border-radius:0;box-shadow:none}
+.crop #surface{box-shadow:none}
+.crop footer{padding:0 16px}
+.crop #handles path{fill:#0004}
 </style></head><body class="${erasing ? 'erase' : 'crop'}">
 <main><div id="surface"><canvas id="display"></canvas><svg id="handles"></svg></div></main>
 <footer>${erasing ? '<button id="cancel">取消</button>' : ''}<button id="toggle"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="toggleIcon"/></svg><span>预览</span></button>${erasing ? '<button id="apply">应用</button>' : ''}</footer>
