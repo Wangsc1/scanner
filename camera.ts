@@ -7,6 +7,20 @@ export const cameraLooks = [
   { mode: 'hd', title: '彩色' }, { mode: 'color', title: '照片' }
 ] as const
 
+const flashModes = [
+  { mode: 'auto', title: '自动' }, { mode: 'on', title: '打开' }, { mode: 'off', title: '关闭' }
+] as const
+
+function flashIcon(mode: typeof flashModes[number]['mode']) {
+  const bolt = '<path d="M14.4 1.4 5 13.1h6.3L8.7 22.5 18.5 10h-6.4Z"/>'
+  const auto = '<path fill-rule="evenodd" d="M22.8 18.4a5.1 5.1 0 1 1-10.2 0 5.1 5.1 0 0 1 10.2 0M14.7 21.3h1.4l.5-1.5h2.2l.5 1.5h1.4l-2.2-6h-1.6Zm2.3-2.6.7-2.1.7 2.1Z"/>'
+  const off = '<path d="M2.5 4 20 21.5" fill="none" stroke="currentColor" stroke-width="1.7"/>'
+  const parts = mode === 'off'
+    ? '<path d="m9 8.3 5.4-6.9-2.3 8.6h6.4l-3.1 4M6.3 11.4 5 13.1h6.3l-2.6 9.4 4.1-5.3Z"/>' + off
+    : bolt + (mode === 'auto' ? auto : '')
+  return `<svg aria-hidden="true" viewBox="0 0 24 24" class="boltIcon bolt-${mode}">${parts}</svg>`
+}
+
 export type Shot = { jpeg: Data, points: number[][] | null, mode: Mode, edits?: Edits }
 
 export type ReviewBar = { adjusting: boolean, mode: Mode, compact: boolean }
@@ -133,7 +147,7 @@ button svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.7
 #done{background:linear-gradient(145deg,#ffdf71,#ffc514);color:white;border-color:#ffdc5f}#done svg{stroke-width:2.4}
 footer{bottom:0;padding-bottom:max(24px,calc(env(safe-area-inset-bottom) + 14px));flex-direction:column;gap:17px;padding-top:32px;background:linear-gradient(transparent,#0006 52%,#0007)}
 nav{display:flex;gap:clamp(16px,5vw,25px);justify-content:center}nav button{display:flex;align-items:center;flex-direction:column;gap:7px;min-width:58px;font-size:12px;font-weight:500;white-space:nowrap;text-shadow:0 1px 5px #000}
-nav .round{width:50px;height:50px;position:relative}nav button.on .round{color:white}#torch.on .round{color:#ffdc58}#auto.on .round:after,#torch.automatic .round:after{content:'A';position:absolute;right:5px;bottom:5px;border-radius:50%;background:white;color:#282828;text-shadow:none;font:bold 10px/13px -apple-system,sans-serif;width:13px}
+nav .round{width:50px;height:50px;position:relative}nav button.on .round{color:white}#torch.on .round{color:#ffdc58}#auto.on .round:after{content:'A';position:absolute;right:5px;bottom:5px;border-radius:50%;background:white;color:#282828;text-shadow:none;font:bold 10px/13px -apple-system,sans-serif;width:13px}
 #bottom{position:relative;width:100%;display:grid;place-items:center;height:80px}
 #shutter{width:80px;height:80px;border:3px solid white;padding:4px;border-radius:50%;background:#0003}#shutter:after{content:'';display:block;width:100%;height:100%;border-radius:50%;background:white}#shutter:active:after{transform:scale(.91)}
 #recent{position:absolute;left:6px;bottom:7px;width:50px;height:64px;background:#111b;border:1.5px solid white;border-radius:7px;box-shadow:0 2px 8px #0005}#recent img{width:100%;height:100%;object-fit:contain;display:block;border-radius:6px}#count:empty{display:none}#count{position:absolute;top:-7px;right:-8px;min-width:21px;padding:0 5px;border-radius:12px;color:#161616;background:#ffda4a;font-size:12px;font-weight:600;line-height:21px}
@@ -191,14 +205,30 @@ body.reviewing>main,body.reviewing>header,body.reviewing>footer,body.reviewing>#
 .shootMenu button:before{content:'';width:12px;height:6px;border:solid currentColor;border-width:0 0 2px 2px;transform:translateY(-2px) rotate(-45deg);visibility:hidden}.shootMenu .on:before{visibility:visible}
 @media(max-height:460px){.shootMenu{display:flex;justify-content:center;bottom:100%;width:auto;padding:4px}.shootMenu button{font-size:14px;padding:0 10px;gap:0}.shootMenu button:before{display:none}.shootMenu .on{color:#ffdc58}}
 @media(max-height:460px){footer{gap:4px;padding-top:5px;padding-bottom:6px}#bottom{height:60px}#shutter{width:55px;height:55px}nav .round{width:42px;height:42px}nav button{gap:3px}#recent{width:40px;height:50px}}
+button .boltIcon{display:block;width:21px;height:21px;flex:none;fill:currentColor;stroke:none}
+#torch .boltIcon{display:none;width:26px;height:26px}
+#torch[data-flash-mode="auto"] .bolt-auto,#torch[data-flash-mode="on"] .bolt-on,#torch[data-flash-mode="off"] .bolt-off{display:block}
+#flashChoices:not([hidden])~nav .round{visibility:hidden}
+#flashChoices{z-index:3;left:clamp(10px,calc(50% - 103px),100% - 260px);bottom:calc(100% - 85px);width:min(250px,100% - 20px);padding:10px 6px;gap:0;border:0;border-radius:33px;color:#fff;background:linear-gradient(145deg,#ffffff12,transparent 58%,#ffffff0d),#2f2c29cc;box-shadow:0 6px 24px #0003,inset 0 1px 1px #ffffff42,inset 0 -1px 1px #ffffff21,0 0 0 .5px #0004;-webkit-backdrop-filter:blur(32px) saturate(155%);backdrop-filter:blur(32px) saturate(155%);transform-origin:12% 100%}
+#flashTitle{display:flex;align-items:center;height:34px;padding-left:37px;font-size:13px;font-weight:500;color:#ffffff91}
+#flashChoices button{position:relative;min-height:44px;padding:0 18px 0 38px;gap:14px;font-size:17px;font-weight:400;color:white;border-radius:18px}
+#flashChoices .on{background:transparent}
+#flashChoices button:active{background:#ffffff20;opacity:1}
+#flashChoices button:before{display:block;position:absolute;left:16px;top:18px;width:10px;height:5px;border-width:0 0 1.8px 1.8px;transform:rotate(-51deg)}
+@media(max-height:460px){#flashChoices{display:grid;bottom:calc(100% - 48px);left:calc(50% - 125px);padding-block:5px;border-radius:25px}#flashTitle{height:25px}}
+@media(max-height:292px){#flashChoices{max-height:calc(100dvh - 106px);overflow-y:auto}}
+@media(prefers-reduced-transparency:reduce){#flashChoices{background:#343331}}
 </style></head><body>
 <main><div id="frame"><video playsinline muted autoplay></video><canvas id="startup" hidden></canvas><svg id="outline" viewBox="0 0 1000 1000" preserveAspectRatio="none"><polygon id="edge"/></svg></div></main>
 <header><button id="cancel" class="round" aria-label="取消"><svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19"/></svg></button>
 <button id="done" class="round" aria-label="完成" hidden disabled><svg viewBox="0 0 24 24"><path d="M4 13l6 6L21 5"/></svg></button></header>
-<footer><section id="flashChoices" class="shootMenu" hidden><button data-flash="auto">自动</button><button data-flash="on">打开</button><button data-flash="off">关闭</button></section>
+<footer><section id="flashChoices" class="shootMenu" role="menu" aria-labelledby="flashTitle" hidden>
+ <div id="flashTitle">闪光灯模式</div>
+ ${flashModes.map(({ mode, title }) => `<button role="menuitemradio" data-flash="${mode}">${flashIcon(mode)}${title}</button>`).join('')}
+</section>
 <section id="filters" class="shootMenu" hidden>${cameraLooks.map(item => `<button data-mode="${item.mode}">${item.title}</button>`).join('')}</section>
 <nav>
-<button id="torch" disabled><span class="round"><svg viewBox="0 0 24 24"><path d="M14 2 4 14h7l-1 8 10-13h-7Z"/></svg></span><span id="torchText">闪光灯</span></button>
+<button id="torch" aria-haspopup="menu" aria-controls="flashChoices" aria-expanded="false" data-flash-mode="off" disabled><span class="round">${flashModes.map(({ mode }) => flashIcon(mode)).join('')}</span><span id="torchText">闪光灯</span></button>
 <button id="filter"><span class="round"><svg viewBox="0 0 24 24"><circle cx="12" cy="7.8" r="5.6"/><circle cx="7.8" cy="15.6" r="5.6"/><circle cx="16.2" cy="15.6" r="5.6"/></svg></span><span id="filterText">滤镜</span></button>
 <button id="auto" class="on"><span class="round"><svg viewBox="0 0 24 24"><path d="M3 8V5q0-2 2-2h3M16 3h3q2 0 2 2v3M3 16v3q0 2 2 2h3M16 21h3q2 0 2-2v-3"/><circle cx="12" cy="12" r="5"/></svg></span><span id="autoText">快门</span></button>
 </nav>
@@ -237,7 +267,7 @@ const paused=()=>busy||switchingLight||!flashChoices.hidden||closed||document.hi
 function reset(){anchor=null;frames=0;since=0}
 function release(){
  stopStartup();
- epoch++;starting=false;clearInterval(timer);clearTimeout(watchdog);reset();lit=false;switchingLight=false;flashChoices.hidden=true;lightUI();
+ epoch++;starting=false;clearInterval(timer);clearTimeout(watchdog);reset();lit=false;switchingLight=false;flashMenu(false);lightUI();
  if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;track=null;video.srcObject=null;
 }
 async function exit(action){
@@ -466,14 +496,15 @@ async function start(){
  }catch(e){if(request===epoch)fail(e.name)}
  finally{if(request===epoch)starting=false}
 }
-const torch=$('#torch'),flashChoices=$('#flashChoices');
+const torch=$('#torch'),flashChoices=$('#flashChoices'),flashItems=flashChoices.querySelectorAll('[data-flash]');
 let flashMode='off',switchingLight=false;
 function lightUI(){
  torch.classList.toggle('on',lit);
- torch.classList.toggle('automatic',flashMode==='auto');
+ torch.dataset.flashMode=flashMode;
  torch.setAttribute('aria-pressed',String(lit));
- for(const el of flashChoices.children){
+ for(const el of flashItems){
   const selected=el.dataset.flash===flashMode;
+  el.setAttribute('aria-checked',String(selected));
   el.classList.toggle('on',selected);
   if(selected)torch.setAttribute('aria-label','闪光灯，'+el.textContent);
  }
@@ -510,20 +541,29 @@ function needsFlash(){
  }
  return bright<total*.23;
 }
+function flashMenu(show){
+ flashChoices.hidden=!show;torch.setAttribute('aria-expanded',String(show));
+ if(show)motion(flashChoices,[{opacity:0,transform:'scale(.86)'},{opacity:1,transform:'scale(1)'}],180);
+}
+document.addEventListener('click',e=>{
+ if(flashChoices.hidden||flashChoices.contains(e.target)||torch.contains(e.target))return;
+ flashMenu(false);freeze(300);
+ if(!$('#filter').contains(e.target)){e.preventDefault();e.stopPropagation()}
+},true);
 torch.onclick=()=>{
  if(busy||switchingLight||torch.disabled)return;
- reset();$('#filters').hidden=true;flashChoices.hidden=!flashChoices.hidden;
+ reset();$('#filters').hidden=true;flashMenu(flashChoices.hidden);
 };
-for(const el of flashChoices.children)el.onclick=async()=>{
+for(const el of flashItems)el.onclick=async()=>{
  if(busy||switchingLight||torch.disabled)return;
- flashChoices.hidden=true;$('#captureError').hidden=true;
+ flashMenu(false);$('#captureError').hidden=true;
  const choice=el.dataset.flash;
  if(await setLight(choice==='on')){flashMode=choice;lightUI()}
  freeze(500);
 };
 $('#auto').onclick=()=>{auto=!auto;$('#auto').classList.toggle('on',auto);$('#auto').setAttribute('aria-label',auto?'快门，自动':'快门，手动');reset()};
-frame.onclick=()=>{flashChoices.hidden=true;$('#filters').hidden=true;freeze(300)};
-$('#filter').onclick=()=>{if(busy||switchingLight)return;reset();flashChoices.hidden=true;$('#filters').hidden=!$('#filters').hidden};
+frame.onclick=()=>{flashMenu(false);$('#filters').hidden=true;freeze(300)};
+$('#filter').onclick=()=>{if(busy||switchingLight)return;reset();flashMenu(false);$('#filters').hidden=!$('#filters').hidden};
 function selectMode(value){
  mode=value;
  for(const el of document.querySelectorAll('[data-mode]')){
@@ -538,7 +578,7 @@ for(const el of document.querySelectorAll('[data-mode]'))el.onclick=()=>{
 };
 $('#cancel').onclick=()=>{
  if(busy)return;
- flashChoices.hidden=true;
+ flashMenu(false);
  if(retaking){cancelRetake();return}
  if(!pages)return exit('cancel');
  $('#filters').hidden=true;showDiscard();
@@ -830,7 +870,7 @@ $('#retake').onclick=()=>{
  $('#done').hidden=$('#recent').hidden=true;latched=false;freeze(600);
 };
 $('#recent').onclick=()=>reviewAction(async()=>{
- flashChoices.hidden=$('#filters').hidden=true;
+ flashMenu(false);$('#filters').hidden=true;
  if(!latest)throw Error();
  const rendered=await reviewRender(latest);displayReview(latest,rendered);
 });
@@ -876,7 +916,7 @@ window.addEventListener('resize',layout);video.addEventListener('resize',layout)
 window.addEventListener('pagehide',release);document.addEventListener('visibilitychange',()=>{if(document.hidden){release();$('#shutter').disabled=true;$('#torch').disabled=true;}else if(!stream&&!closed)start()});
 window.openScanner=()=>{
  if(!closed)return;
- closed=false;flashMode='off';lastDelete=-Infinity;pages=0;currentPage=0;retaking=false;latched=false;absent=0;holdUntil=0;auto=true;selectMode(defaultMode);
+ closed=false;flashMode='auto';lastDelete=-Infinity;pages=0;currentPage=0;retaking=false;latched=false;absent=0;holdUntil=0;auto=true;selectMode(defaultMode);
  clearLast();$('#captureError').hidden=true;$('#auto').classList.add('on');$('#count').textContent='';$('#auto').setAttribute('aria-label','快门，自动');
  $('#done').disabled=$('#shutter').disabled=$('#torch').disabled=true;
  $('#sheet').hidden=$('#filters').hidden=true;edge.removeAttribute('points');
