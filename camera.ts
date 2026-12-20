@@ -121,7 +121,7 @@ export function cameraHTML() {
 body{margin:0;background:#050505;color:#fff;font:15px -apple-system,sans-serif;overflow:hidden;height:100dvh;overscroll-behavior:none}
 button{border:none;background:none;padding:0;color:inherit;font:inherit;touch-action:manipulation;cursor:pointer}
 button:active{opacity:.68}button:disabled{opacity:.48}[hidden]{display:none!important}
-main,#frame,video,#outline{position:absolute;inset:0;width:100%;height:100%;overflow:hidden}video{object-fit:cover}#outline{pointer-events:none}
+main,#frame,video,#startup,#outline{position:absolute;inset:0;width:100%;height:100%;overflow:hidden}video{object-fit:cover}#startup{background:#050505;pointer-events:none}#outline{pointer-events:none}
 /* Cover the viewfinder with a centered photo. The outline shares the same transform. */
 #frame{inset:auto;left:50%;top:50%;transform:translate(-50%,-50%);width:max(100vw,75dvh);height:max(133.333333vw,100dvh)}
 @media(orientation:landscape){#frame{width:max(100vw,133.333333dvh);height:max(75vw,100dvh)}}
@@ -192,7 +192,7 @@ body.reviewing>main,body.reviewing>header,body.reviewing>footer,body.reviewing>#
 @media(max-height:460px){.shootMenu{display:flex;justify-content:center;bottom:100%;width:auto;padding:4px}.shootMenu button{font-size:14px;padding:0 10px;gap:0}.shootMenu button:before{display:none}.shootMenu .on{color:#ffdc58}}
 @media(max-height:460px){footer{gap:4px;padding-top:5px;padding-bottom:6px}#bottom{height:60px}#shutter{width:55px;height:55px}nav .round{width:42px;height:42px}nav button{gap:3px}#recent{width:40px;height:50px}}
 </style></head><body>
-<main><div id="frame"><video playsinline muted autoplay></video><svg id="outline" viewBox="0 0 1000 1000" preserveAspectRatio="none"><polygon id="edge"/></svg></div></main>
+<main><div id="frame"><video playsinline muted autoplay></video><canvas id="startup" hidden></canvas><svg id="outline" viewBox="0 0 1000 1000" preserveAspectRatio="none"><polygon id="edge"/></svg></div></main>
 <header><button id="cancel" class="round" aria-label="取消"><svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19"/></svg></button>
 <button id="done" class="round" aria-label="完成" hidden disabled><svg viewBox="0 0 24 24"><path d="M4 13l6 6L21 5"/></svg></button></header>
 <footer><section id="flashChoices" class="shootMenu" hidden><button data-flash="auto">自动</button><button data-flash="on">打开</button><button data-flash="off">关闭</button></section>
@@ -236,6 +236,7 @@ const bridge=window.webkit.messageHandlers;
 const paused=()=>busy||switchingLight||!flashChoices.hidden||closed||document.hidden||!$('#sheet').hidden||!$('#filters').hidden||!$('#review').hidden;
 function reset(){anchor=null;frames=0;since=0}
 function release(){
+ stopStartup();
  epoch++;starting=false;clearInterval(timer);clearTimeout(watchdog);reset();lit=false;switchingLight=false;flashChoices.hidden=true;lightUI();
  if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;track=null;video.srcObject=null;
 }
@@ -255,7 +256,70 @@ function drawVisible(canvas,limit){
  const sw=Math.min(w,h*r),sh=Math.min(h,w/r),k=Math.min(1,limit/Math.max(sw,sh));
  const W=Math.max(1,Math.round(sw*k)),H=Math.max(1,Math.round(sh*k));
  if(canvas.width!==W||canvas.height!==H){canvas.width=W;canvas.height=H}
- canvas.getContext('2d',{willReadFrequently:true}).drawImage(video,(w-sw)/2,(h-sh)/2,sw,sh,0,0,W,H);
+ canvas.getContext('2d',{willReadFrequently:canvas!==startup}).drawImage(video,(w-sw)/2,(h-sh)/2,sw,sh,0,0,W,H);
+}
+// WebKit can fit its video layer before switching to cover. Show live frames
+// in the final framing while it negotiates, without delaying the shutter.
+const startup=$('#startup'),probe=document.createElement('canvas');
+probe.width=probe.height=48;
+let startupFrame=0;
+function stopStartup(){
+ cancelAnimationFrame(startupFrame);startupFrame=0;
+ startup.hidden=true;startup.style.transform='';startup.width=startup.height=1;
+ probe.getContext('2d').clearRect(0,0,48,48);
+}
+function startupScale(){
+ // Only accept a uniform matte on all four sides with matching transitions.
+ // Do not infer a crop merely from a dark scene. This never changes the JPEG.
+ const ctx=probe.getContext('2d',{willReadFrequently:true});
+ ctx.drawImage(startup,0,0,48,48);
+ const rgb=ctx.getImageData(0,0,48,48).data;
+ const at=(x,y)=>4*(y*48+x);
+ const ref=at(1,1);
+ if(Math.max(rgb[ref],rgb[ref+1],rgb[ref+2])>40)return 1;
+ const diff=i=>Math.max(Math.abs(rgb[i]-rgb[ref]),Math.abs(rgb[i+1]-rgb[ref+1]),Math.abs(rgb[i+2]-rgb[ref+2]));
+ let inset=0;
+ for(let side=0;side<4;side++){
+  const atSide=(u,v)=>side===0?at(u,v):side===1?at(u,47-v):side===2?at(v,u):at(47-v,u);
+  let found=0;
+  for(let v=1;v<=9;v++){
+   let hits=0;
+   for(let u=10;u<39;u+=2)if(diff(atSide(u,v))>14)hits++;
+   if(hits>=12){found=v;break}
+   if(hits>1)return 1;
+  }
+  if(found<3||(side&&inset!==found))return 1;
+  inset=found;
+ }
+ return (48-2*inset)/48;
+}
+function startPreview(request){
+ stopStartup();startup.hidden=false;
+ let width=0,height=0,stableSince=0,lastPaint=-Infinity,clean=0;
+ const limit=Math.min(1600,Math.ceil(Math.max(innerWidth,innerHeight)*devicePixelRatio));
+ function paint(){
+  if(request!==epoch||closed||!stream)return;
+  const now=performance.now();
+  if(video.readyState>=2&&video.videoWidth&&video.videoHeight){
+   if(width!==video.videoWidth||height!==video.videoHeight){
+    width=video.videoWidth;height=video.videoHeight;stableSince=now;lastPaint=-Infinity;clean=0;
+   }
+   if(now-stableSince>=700&&(clean>=3||now-stableSince>=1400)){stopStartup();return}
+   if(now-lastPaint>=25){
+    try{
+     drawVisible(startup,limit);
+     if(clean<3){
+      const scale=startupScale();
+      clean=scale===1?clean+1:0;
+      startup.style.transform=scale===1?'':'scale('+(1/scale)+')';
+     }
+    }catch{stopStartup();return}
+    lastPaint=now;
+   }
+  }
+  startupFrame=requestAnimationFrame(paint);
+ }
+ startupFrame=requestAnimationFrame(paint);
 }
 function reviewPixels(source,edits,limit,img,cache,key){
  const clamp=(n,m)=>Math.max(0,Math.min(n,m));
@@ -387,7 +451,8 @@ async function start(){
   if(!navigator.mediaDevices?.getUserMedia)return fail();
   const media=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{exact:'environment'},width:{ideal:3840},height:{ideal:2880},aspectRatio:{ideal:innerWidth<=innerHeight?3/4:4/3}}});
   if(request!==epoch||closed||document.hidden){media.getTracks().forEach(t=>t.stop());return}
-  stream=media;track=media.getVideoTracks()[0];track.onended=()=>{if(!closed&&request===epoch&&stream)fail()};video.srcObject=media;
+  stream=media;track=media.getVideoTracks()[0];track.onended=()=>{if(!closed&&request===epoch&&stream)fail()};
+  startPreview(request);video.srcObject=media;
   watchdog=setTimeout(()=>{if(video.readyState<2)fail()},6500);
   await video.play();if(request!==epoch||!stream||closed)return;layout();
   $('#shutter').disabled=false;

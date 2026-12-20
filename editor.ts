@@ -920,7 +920,8 @@ function size(){
  surface.style.width=display.width*k+'px';surface.style.height=display.height*k+'px';drawHandles();
 }
 function drawHandles(){
- handles.style.display=preview||erasing?'none':'block';if(preview||erasing){loupe.hidden=true;return}
+ if(!ready||preview||erasing){handles.style.display='none';loupe.hidden=true;return}
+ handles.style.display='block';
  const r=surface.getBoundingClientRect(),p=edits.points.map(([x,y])=>[x*r.width,y*r.height]);
  drawLoupe(r,p);
  if(!handles.childElementCount){
