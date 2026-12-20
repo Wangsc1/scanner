@@ -390,12 +390,20 @@ function drawLoupe(r,p){
  loupe.style.left=Math.round(X)+'px';loupe.style.top=Math.round(Y)+'px';
  const c=loupe.getContext('2d'),scale=pixels/side;
  c.setTransform(scale,0,0,scale,0,0);c.fillStyle='#dedede';c.fillRect(0,0,side,side);
- // Sample the oriented source, not the scaled preview or the SVG drag handle.
- const sw=side*source.width/(mag*r.width),sh=side*source.height/(mag*r.height);
- c.drawImage(source,edits.points[drag][0]*source.width-sw/2,edits.points[drag][1]*source.height-sh/2,sw,sh,0,0,side,side);
+ // Use one transform for the displayed pixels and both lines. Keep the vertex
+ // inside the circular mask even when two image boundaries meet.
+ const W=r.width*mag,H=r.height*mag,reach=half-7;
+ const dx=clamp(reach-(r.width-x)*mag,reach)-clamp(reach-x*mag,reach);
+ const dy=clamp(reach-(r.height-y)*mag,reach)-clamp(reach-y*mag,reach);
+ const k=reach/Math.max(reach,Math.hypot(dx,dy));
+ const ox=half+dx*k-x*mag,oy=half+dy*k-y*mag;
+ const sx=clamp(-ox/W,1)*display.width,sy=clamp(-oy/H,1)*display.height;
+ const ex=clamp((side-ox)/W,1)*display.width,ey=clamp((side-oy)/H,1)*display.height;
+ const scaleX=W/display.width,scaleY=H/display.height;
+ c.drawImage(display,sx,sy,ex-sx,ey-sy,ox+sx*scaleX,oy+sy*scaleY,(ex-sx)*scaleX,(ey-sy)*scaleY);
  c.beginPath();c.lineJoin='miter';
  for(const i of [(drag+3)%4,drag,(drag+1)%4]){
-  const u=half+(p[i][0]-x)*mag,v=half+(p[i][1]-y)*mag;
+  const u=ox+p[i][0]*mag,v=oy+p[i][1]*mag;
   if(i===(drag+3)%4)c.moveTo(u,v);else c.lineTo(u,v);
  }
  c.strokeStyle='rgba(255,255,255,.82)';c.lineWidth=4;c.stroke();
