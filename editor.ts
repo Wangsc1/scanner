@@ -1,67 +1,27 @@
-export type Edits = { points: number[][], turns: number, mode: 'color' | 'gray' | 'ink' }
-type Result = { edits: Edits, jpeg: string } | { restore: true }
+export const modes = ['color', 'hd', 'shadow', 'erase', 'bright', 'sharp', 'save', 'gray', 'ink', 'invert'] as const
+export type Mode = typeof modes[number]
+export const filterTitles: Record<Mode, string> = {
+  color: '原图', hd: '智能高清', shadow: '去阴影', erase: '去除手写', bright: '增亮',
+  sharp: '增强锐化', save: '省墨', gray: '灰度', ink: '黑白', invert: '反色'
+}
+export type Edits = { points: number[][], turns: number, mode: Mode, strength?: number, strokes?: number[][][] }
+export type Change = Mode | 'rotate'
 
-export async function editImage(original: Data, previous?: Edits) {
-  const web = new WebViewController({ ephemeral: true })
-  const result: { value?: Result } = {}
-  try {
-    await web.addScriptMessageHandler('finish', (value: Result) => {
-      result.value = value
-      web.dismiss()
-    })
-    await web.loadHTML(editorHTML(original.toBase64String(), previous))
-    await web.present({ navigationTitle: '校正与增强' })
-    return result.value
-  } finally { web.dispose() }
+export function modified(previous: Edits | undefined, change: Change): Edits {
+  const edits: Edits = previous ?? { points: [[0,0],[1,0],[1,1],[0,1]], turns: 0, mode: 'color' }
+  if (change !== 'rotate') return { ...edits, mode: change }
+  const points = edits.points.map(([x, y]) => [1 - y, x])
+  points.unshift(points.pop()!)
+  const strokes = edits.strokes?.map(line => line.map(([x, y]) => [1 - y, x]))
+  return { ...edits, points, turns: (edits.turns + 1) % 4, ...(strokes ? { strokes } : {}) }
 }
 
-export function editorHTML(base64: string, previous?: Edits) {
-  return `<!doctype html><html lang="zh"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
-<style>
-*{box-sizing:border-box;-webkit-user-select:none;-webkit-touch-callout:none}body{margin:0;height:100dvh;background:#10171e;color:#edf5fa;font:15px -apple-system,sans-serif;display:flex;flex-direction:column;gap:10px;padding:12px 12px max(14px,env(safe-area-inset-bottom))}header,nav,footer{display:flex;align-items:center;justify-content:space-between;gap:8px}button{background:#26333e;color:inherit;font:inherit;font-weight:550;padding:11px 6px;border:0;border-radius:12px;flex:1;white-space:nowrap}button.active,#apply{background:#70e1ce;color:#0a302d}button:active{opacity:.7}header button{background:transparent;color:#8ce4d9;flex:none;padding:4px}main{position:relative;min-height:100px;flex:1;display:grid;place-items:center;touch-action:none}#surface{position:absolute;touch-action:none}canvas{width:100%;height:100%;display:block}svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}p{font-size:13px;text-align:center;margin:0;color:#b8cbd8;line-height:1.45}#stage{position:fixed;inset:0;display:grid;place-items:center;background:#10171ed9;z-index:5}[hidden]{display:none!important}@media(max-height:450px){body{gap:4px;padding:4px 12px}button{padding:5px}p{display:none}}
-</style></head><body>
-<header><button id="restore">还原原图</button><button id="rotate">顺时针旋转 90°</button></header>
-<main><div id="surface"><canvas id="display"></canvas><svg id="handles"></svg></div></main>
-<p id="hint">拖动四角对齐纸张边缘，再点「预览」检查。</p>
-<nav><button data-mode="color">原色</button><button data-mode="gray">灰度</button><button data-mode="ink">黑白增强</button></nav>
-<footer><button id="toggle">预览</button><button id="apply">应用到本页</button></footer>
-<div id="stage">读取图片…</div>
-<script>
-'use strict';
-const $=s=>document.querySelector(s), main=$('main'), surface=$('#surface'), handles=$('#handles'),display=$('#display'),hint=$('#hint'),stage=$('#stage');
-const img=new Image(), source=document.createElement('canvas');
-const edits=${JSON.stringify(previous || { points: [[0,0],[1,0],[1,1],[0,1]], turns: 0, mode: 'color' })};
-let preview=false, drag=-1, ready=false;
-const clamp=(n,m)=>Math.max(0,Math.min(n,m));
+const kernel = `
 function orient(){
  const w=img.naturalWidth,h=img.naturalHeight,t=edits.turns;
  source.width=t%2?h:w;source.height=t%2?w:h;
  const c=source.getContext('2d',{willReadFrequently:true});c.translate(source.width/2,source.height/2);c.rotate(t*Math.PI/2);c.drawImage(img,-w/2,-h/2);
 }
-function valid(p){
- return p.every(([x,y],i)=>{const [a,b]=p[(i+1)%4],[u,v]=p[(i+2)%4];return (a-x)*(v-b)-(b-y)*(u-a)>.002 && Math.hypot(a-x,b-y)>.025});
-}
-function size(){
- const k=Math.min((main.clientWidth-38)/display.width,(main.clientHeight-38)/display.height);
- surface.style.width=display.width*k+'px';surface.style.height=display.height*k+'px';drawHandles();
-}
-function drawHandles(){
- handles.style.display=preview?'none':'block';if(preview)return;
- const r=surface.getBoundingClientRect(),p=edits.points.map(([x,y])=>[x*r.width,y*r.height]);
- handles.innerHTML='<path fill="#0008" fill-rule="evenodd" d="M0 0 H'+r.width+' V'+r.height+' H0 Z M'+p.join(' L')+' Z"/><polygon points="'+p.join(' ')+'" stroke="#51edd7" stroke-width="2" fill="none"/>'+p.map(([x,y],i)=>'<circle cx="'+x+'" cy="'+y+'" r="'+(drag===i?13:10)+'" fill="#fcfffe" stroke="#0a9885" stroke-width="3"/>').join('');
-}
-main.onpointerdown=e=>{
- if(preview||!ready)return;const r=surface.getBoundingClientRect();let best=44;
- edits.points.forEach(([x,y],i)=>{const d=Math.hypot(e.clientX-r.left-x*r.width,e.clientY-r.top-y*r.height);if(d<best){best=d;drag=i}});
- if(drag>=0){main.setPointerCapture(e.pointerId);drawHandles()}
-};
-main.onpointermove=e=>{
- if(drag<0)return;const r=surface.getBoundingClientRect(),p=edits.points.slice();p[drag]=[clamp((e.clientX-r.left)/r.width,1),clamp((e.clientY-r.top)/r.height,1)];
- if(valid(p)){edits.points=p;drawHandles()}
-};
-main.onpointerup=main.onpointercancel=main.onlostpointercapture=()=>{drag=-1;drawHandles()};
 function rectify(limit){
  const w=source.width,h=source.height,ctx=source.getContext('2d');
  const p=edits.points.map(([x,y])=>[x*(w-1),y*(h-1)]);
@@ -80,46 +40,177 @@ function rectify(limit){
    const u=x/(W-1),den=g*u+z,X=clamp((a*u+xx)/den,w-1),Y=clamp((d*u+yy)/den,h-1);
    const l=X|0,m=Y|0,fx=X-l,fy=Y-m,A=4*(m*w+l),B=A+(l<w-1?4:0),C=A+(m<h-1?4*w:0),D=C+B-A;
    for(let j=0;j<3;j++)dst[i+j]=((1-fx)*src[A+j]+fx*src[B+j])*(1-fy)+((1-fx)*src[C+j]+fx*src[D+j])*fy;
-   if(edits.mode!=='color')dst[i]=dst[i+1]=dst[i+2]=.299*dst[i]+.587*dst[i+1]+.114*dst[i+2];
    dst[i+3]=255;
   }
  }
- if(edits.mode==='ink')ink(dst,W,H);
+ enhance(dst,W,H,edits.mode,edits.strength??.65);
  return out;
 }
-function ink(data,w,h){
- // A local mean suppresses paper shadows without applying a global exposure cutoff.
- const s=w+1,sum=new Uint32Array(s*(h+1)),r=Math.max(6,Math.round(Math.min(w,h)/42));
- for(let y=0;y<h;y++){let row=0;for(let x=0;x<w;x++){row+=data[4*(y*w+x)];sum[(y+1)*s+x+1]=sum[y*s+x+1]+row}}
- for(let y=0,i=0;y<h;y++){
-  const top=Math.max(0,y-r),bottom=Math.min(h,y+r+1);
-  for(let x=0;x<w;x++,i+=4){const l=Math.max(0,x-r),q=Math.min(w,x+r+1);
-   const mean=(sum[bottom*s+q]-sum[bottom*s+l]-sum[top*s+q]+sum[top*s+l])/((q-l)*(bottom-top));
-   data[i]=data[i+1]=data[i+2]=data[i]<Math.max(48,mean-13)?0:255;
+function paint(c,lines,w,h){
+ c.save();c.setTransform(1,0,0,1,0,0);c.lineJoin='round';c.lineCap='round';c.strokeStyle='#fff';c.lineWidth=Math.max(2,Math.min(w,h)*.034);
+ for(const line of lines){if(!line.length)continue;c.beginPath();c.moveTo(line[0][0]*w,line[0][1]*h);for(const [x,y] of line)c.lineTo(x*w,y*h);c.stroke()}
+ c.restore();
+}
+function enhance(d,w,h,mode,strength){
+ if(mode==='color')return;
+ const n=w*h;
+ if(mode==='invert'||mode==='bright'||mode==='gray'){
+  for(let i=0;i<d.length;i+=4){
+   if(mode==='gray')d[i]=d[i+1]=d[i+2]=.299*d[i]+.587*d[i+1]+.114*d[i+2];
+   else for(let j=i;j<i+3;j++)d[j]=mode==='invert'?255-d[j]:d[j]+strength*.85*(255-d[j])*Math.sqrt(d[j]/255);
+  }
+  return;
+ }
+ const mono=new Uint8Array(n),block=Math.max(8,Math.round(Math.min(w,h)/23)),cols=Math.ceil(w/block),rows=Math.ceil(h/block);
+ const paper=new Uint8Array(cols*rows);
+ for(let y=0,k=0;y<h;y++)for(let x=0;x<w;x++,k++){
+  const i=k*4,l=(77*d[i]+150*d[i+1]+29*d[i+2])>>8,b=((y/block)|0)*cols+((x/block)|0);
+  mono[k]=l;if(l>paper[b])paper[b]=l;
+ }
+ // A broad ink stroke can fill an entire tile. Estimate paper from adjacent rows and columns too.
+ if(mode==='erase'){
+  const local=paper.slice();
+  for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){
+   const k=y*cols+x;
+   const across=Math.min(local[y*cols+Math.max(0,x-2)],local[y*cols+Math.min(cols-1,x+2)]);
+   const down=Math.min(local[Math.max(0,y-2)*cols+x],local[Math.min(rows-1,y+2)*cols+x]);
+   paper[k]=Math.max(local[k],across,down);
+  }
+ }
+ // Interpolate the local paper brightness to avoid seams across uneven illumination.
+ for(let y=0,k=0;y<h;y++){
+  const v=clamp(y/block-.5,rows-1),top=(v|0)*cols,bot=Math.min(top+cols,(rows-1)*cols),fy=v-(v|0);
+  for(let x=0;x<w;x++,k++){
+   const i=k*4,l=mono[k],u=clamp(x/block-.5,cols-1),left=u|0,right=Math.min(left+1,cols-1),fx=u-left;
+   const bg=(paper[top+left]*(1-fx)+paper[top+right]*fx)*(1-fy)+(paper[bot+left]*(1-fx)+paper[bot+right]*fx)*fy;
+   const near=(mono[x?k-1:k]+mono[x<w-1?k+1:k]+mono[y?k-w:k]+mono[y<h-1?k+w:k])*.25;
+   const detail=l-near;
+   if(mode==='ink'||mode==='save'){
+    const dark=l<Math.max(58,bg*(mode==='save' ? .78 : .87));
+    const value=!dark?255:mode==='ink'?0:detail < -8?42:112;
+    d[i]=d[i+1]=d[i+2]=value;
+   }else if(mode==='erase'){
+    const r=d[i],g=d[i+1],b=d[i+2],chroma=Math.max(b-Math.max(r,g),r-Math.max(b,g));
+    const weight=clamp((chroma-14)/32,1),blank=Math.max(165,bg);
+    for(let j=i;j<i+3;j++)d[j]+=weight*(blank-d[j]);
+   }else if(mode==='sharp'){
+    const delta=detail*strength*2.7;
+    for(let j=i;j<i+3;j++)d[j]+=delta;
+   }else{
+    const scale=1+(252/Math.max(92,bg)-1)*(mode==='hd'?1:strength);
+    for(let j=i;j<i+3;j++){
+     const v=d[j]*scale;
+     d[j]=mode==='hd'?(v-170)*1.17+178+detail*.85:v;
+    }
+   }
   }
  }
 }
+`
+
+const processImage = `
+const img=new Image(),source=document.createElement('canvas'),out=document.createElement('canvas');
+const clamp=(n,m)=>Math.max(0,Math.min(n,m));
+${kernel}
+img.src='data:image/jpeg;base64,'+base64;
+await img.decode();orient();
+return filters.map(mode=>{
+ edits.mode=mode;
+ const manual=mode==='erase' && edits.strokes?.length;
+ if(manual)paint(source.getContext('2d'),edits.strokes,source.width,source.height);
+ const pixels=rectify(limit);
+ if(manual)orient();
+ out.width=pixels.width;out.height=pixels.height;
+ out.getContext('2d').putImageData(pixels,0,0);
+ const jpeg=out.toDataURL('image/jpeg',.94).split(',')[1];
+ if(!jpeg)throw Error('图片处理失败');
+ return jpeg;
+});`
+
+export async function renderImages(source: Data, edits: Edits, samples = false) {
+  const web = new WebViewController({ ephemeral: true })
+  try {
+    await web.loadHTML(`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:">`)
+    const encoded = await web.callAsyncJavaScript<string[]>(processImage, {
+      base64: source.toBase64String(), edits, filters: samples ? [...modes] : [edits.mode], limit: samples ? 132 : 2400
+    })
+    return encoded.map(s => {
+      const image = Data.fromBase64String(s)
+      if (!image) throw new Error('无法读取处理后的图片。')
+      return image
+    })
+  } finally { web.dispose() }
+}
+
+export function editorHTML(base64: string, previous?: Edits, erasing = false) {
+  return `<!doctype html><html lang="zh"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<style>
+*{box-sizing:border-box;-webkit-user-select:none;-webkit-touch-callout:none}body{margin:0;height:100dvh;background:#10171e;color:#edf5fa;font:15px -apple-system,sans-serif;display:flex;flex-direction:column;gap:10px;padding:12px 12px max(14px,env(safe-area-inset-bottom))}footer{display:flex;gap:8px}button{background:#26333e;color:inherit;font:inherit;padding:10px 6px;border:0;border-radius:12px;flex:1;white-space:nowrap}#apply{background:#70e1ce;color:#0a302d}button:active{opacity:.7}main{position:relative;min-height:100px;flex:1;display:grid;place-items:center;touch-action:none}#surface{position:absolute;touch-action:none}canvas{width:100%;height:100%;display:block}svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}p{font-size:13px;text-align:center;margin:0;color:#b8cbd8;line-height:1.45}#stage{position:fixed;inset:0;display:grid;place-items:center;background:#10171ed9;z-index:5}[hidden]{display:none!important}@media(max-height:450px){body{gap:4px;padding:4px 12px}button{padding:5px}p{display:none}}
+</style></head><body>
+<main><div id="surface"><canvas id="display"></canvas><svg id="handles"></svg></div></main>
+<p id="hint">拖动四角对齐纸张边缘，再点「预览」检查。</p>
+<footer><button id="cancel">取消</button><button id="toggle">预览</button><button id="apply">应用</button></footer>
+<div id="stage">读取图片…</div>
+<script>
+'use strict';
+const $=s=>document.querySelector(s), main=$('main'), surface=$('#surface'), handles=$('#handles'),display=$('#display'),hint=$('#hint'),stage=$('#stage');
+const img=new Image(), source=document.createElement('canvas');
+const edits=${JSON.stringify(previous || { points: [[0,0],[1,0],[1,1],[0,1]], turns: 0, mode: 'color' })};
+const erasing=${erasing};
+let preview=false, drag=-1, ready=false, line=null;
+if(erasing){edits.strokes=edits.strokes||[];$('#toggle').textContent='撤销';hint.textContent='涂抹要去掉的笔迹，避开正文。'}
+const clamp=(n,m)=>Math.max(0,Math.min(n,m));
+function valid(p){
+ return p.every(([x,y],i)=>{const [a,b]=p[(i+1)%4],[u,v]=p[(i+2)%4];return (a-x)*(v-b)-(b-y)*(u-a)>.002 && Math.hypot(a-x,b-y)>.025});
+}
+function size(){
+ const k=Math.max(.01,Math.min((main.clientWidth-38)/display.width,(main.clientHeight-38)/display.height));
+ surface.style.width=display.width*k+'px';surface.style.height=display.height*k+'px';drawHandles();
+}
+function drawHandles(){
+ handles.style.display=preview||erasing?'none':'block';if(preview||erasing)return;
+ const r=surface.getBoundingClientRect(),p=edits.points.map(([x,y])=>[x*r.width,y*r.height]);
+ handles.innerHTML='<path fill="#0008" fill-rule="evenodd" d="M0 0 H'+r.width+' V'+r.height+' H0 Z M'+p.join(' L')+' Z"/><polygon points="'+p.join(' ')+'" stroke="#51edd7" stroke-width="2" fill="none"/>'+p.map(([x,y],i)=>'<circle cx="'+x+'" cy="'+y+'" r="'+(drag===i?13:10)+'" fill="#fcfffe" stroke="#0a9885" stroke-width="3"/>').join('');
+}
+function point(e){const r=surface.getBoundingClientRect();return [clamp((e.clientX-r.left)/r.width,1),clamp((e.clientY-r.top)/r.height,1)]}
+main.onpointerdown=e=>{
+ if(erasing&&ready){if(e.target!==display||!e.isPrimary)return;main.setPointerCapture(e.pointerId);line=[point(e)];edits.strokes.push(line);paint(display.getContext('2d'),[line],display.width,display.height);return}
+ if(preview||!ready)return;const r=surface.getBoundingClientRect();let best=44;
+ edits.points.forEach(([x,y],i)=>{const d=Math.hypot(e.clientX-r.left-x*r.width,e.clientY-r.top-y*r.height);if(d<best){best=d;drag=i}});
+ if(drag>=0){main.setPointerCapture(e.pointerId);drawHandles()}
+};
+main.onpointermove=e=>{
+ if(erasing&&line&&e.isPrimary){const prev=line[line.length-1],next=point(e);line.push(next);paint(display.getContext('2d'),[[prev,next]],display.width,display.height);return}
+ if(drag<0)return;const r=surface.getBoundingClientRect(),p=edits.points.slice();p[drag]=[clamp((e.clientX-r.left)/r.width,1),clamp((e.clientY-r.top)/r.height,1)];
+ if(valid(p)){edits.points=p;drawHandles()}
+};
+main.onpointerup=main.onpointercancel=main.onlostpointercapture=()=>{line=null;drag=-1;drawHandles()};
+${kernel}
 function render(){
  if(!ready)return;
+ if(erasing){
+  const k=Math.min(1,1000/Math.max(source.width,source.height));display.width=Math.round(source.width*k);display.height=Math.round(source.height*k);
+  const c=display.getContext('2d'),w=display.width,h=display.height;c.drawImage(source,0,0,w,h);
+  const img=c.getImageData(0,0,w,h);enhance(img.data,w,h,'erase',.65);c.putImageData(img,0,0);paint(c,edits.strokes,w,h);size();return;
+ }
+ if(preview&&edits.mode==='erase'&&edits.strokes?.length)paint(source.getContext('2d'),edits.strokes,source.width,source.height);
  const out=preview?rectify(1000):source;
+ if(preview&&edits.strokes?.length)orient();
  display.width=out.width;display.height=out.height;const c=display.getContext('2d');
  if(preview)c.putImageData(out,0,0);else c.drawImage(source,0,0);
  $('#toggle').textContent=preview?'调整四角':'预览';
- hint.textContent=preview?'预览效果 · 可切换模式或返回调整四角':'拖动四角对齐纸张边缘，再点「预览」检查。';
- document.querySelectorAll('[data-mode]').forEach(el=>el.classList.toggle('active',el.dataset.mode===edits.mode));size();
+ hint.textContent=preview?'确认校正效果后点「应用」':'拖动四角对齐纸张边缘，再点「预览」检查。';
+ size();
 }
-$('#rotate').onclick=()=>{edits.turns=(edits.turns+1)%4;edits.points=edits.points.map(([x,y])=>[1-y,x]);edits.points.unshift(edits.points.pop());orient();render()};
-$('#toggle').onclick=()=>{preview=!preview;render()};
-document.querySelectorAll('[data-mode]').forEach(el=>el.onclick=()=>{edits.mode=el.dataset.mode;preview=true;render()});
-async function finish(restore){
- stage.hidden=false;stage.textContent='正在处理…';await new Promise(r=>setTimeout(r,25));
- try{
-  let value={restore:true};
-  if(!restore){const out=rectify(2400);display.width=out.width;display.height=out.height;display.getContext('2d').putImageData(out,0,0);const jpeg=display.toDataURL('image/jpeg',.94).split(',')[1];if(!jpeg)throw Error();value={edits,jpeg}}
-  await window.webkit.messageHandlers.finish.postMessage(value);
- }catch(err){stage.hidden=true;render();hint.textContent='处理失败，请关闭后重试，原图未被修改。'}
-}
-$('#apply').onclick=()=>finish(false);$('#restore').onclick=()=>finish(true);
+$('#toggle').onclick=()=>{if(erasing)edits.strokes.pop();else preview=!preview;render()};
+$('#cancel').onclick=()=>window.webkit.messageHandlers.cancel.postMessage(null);
+$('#apply').onclick=async()=>{
+ stage.hidden=false;stage.textContent='正在处理…';
+ try{await window.webkit.messageHandlers.finish.postMessage(edits)}
+ catch{stage.hidden=true;hint.textContent='操作未完成，请重试。'}
+};
 // Some browsers suppress the synthesized click immediately after dragging a corner.
 for (const button of document.querySelectorAll('button')) {
  let start=null;

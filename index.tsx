@@ -1,10 +1,11 @@
 import {
   Button, Form, GeometryReader, HStack, Image, MagnifyGesture, Navigation, NavigationStack, Script, Section,
-  LazyHGrid, ReorderableForEach, RoundedRectangle, ScrollView, Spacer, Text, TextField,
-  VStack, useObservable, useRef, useState
+  LazyHGrid, LazyHStack, ReorderableForEach, RoundedRectangle, ScrollView, Slider, Spacer, Text, TextField,
+  VStack, WebView, useEffect, useObservable, useRef, useState
 } from 'scripting'
 import { applyEdit, copyText, exportPDF, picture, recognize, scan } from './scan'
-import { editImage } from './editor'
+import { editorHTML, filterTitles, modes, modified, renderImages } from './editor'
+import type { Edits, Mode } from './editor'
 import type { Page } from './scan'
 
 function useOperation() {
@@ -132,19 +133,70 @@ function ImagePreview({ image, title }: { image: UIImage, title: string }) {
   </NavigationStack>
 }
 
+function FilterStrip({ page, choose }: { page: Page, choose: (mode: Mode, strength?: number) => Promise<void> | undefined }) {
+  const [images, setImages] = useState<(UIImage | null)[]>([])
+  const selected = page.edits?.mode ?? 'color'
+  const strength = page.edits?.strength ?? 0.65
+  const [level, setLevel] = useState(strength)
+  const draft = useRef(strength)
+  useEffect(() => { draft.current = strength; setLevel(strength) }, [selected, strength])
+  useEffect(() => {
+    let cancelled = false
+    const timer = setTimeout(async () => {
+      try {
+        const source = UIImage.fromData(page.original)?.preparingThumbnail({ width: 320, height: 320 })?.toJPEGData(0.9)
+        if (!source) return
+        const result = await renderImages(source, page.edits ?? modified(undefined, 'color'), true)
+        if (!cancelled) setImages(result.map(data => UIImage.fromData(data)))
+      } catch {
+        if (!cancelled) setImages([])
+      }
+    }, 140)
+    return () => { cancelled = true; clearTimeout(timer) }
+  }, [page.id, page.edits?.turns, page.edits?.points, page.edits?.strokes, strength])
+
+  return <VStack spacing={6}>
+    <ScrollView axes="horizontal" scrollIndicator="hidden" frame={{ height: 74 }}>
+      <HStack spacing={10}>
+        {modes.map((mode, i) => <Button key={mode} buttonStyle="plain" action={() => choose(mode)}>
+          <VStack spacing={2} padding={{ vertical: 4 }} frame={{ width: 72 }}
+            background={<RoundedRectangle cornerRadius={8} fill={selected === mode ? '#00AB92' : 'tertiarySystemFill'} />}>
+            {images[i] ? <Image image={images[i]!} resizable scaleToFit frame={{ width: 66, height: 44 }} />
+              : <Image systemName="photo" foregroundStyle={selected === mode ? 'white' : 'secondary'} frame={{ height: 44 }} />}
+            <Text font="caption" foregroundStyle={selected === mode ? 'white' : 'primary'}>{filterTitles[mode]}</Text>
+          </VStack>
+        </Button>)}
+      </HStack>
+    </ScrollView>
+    {['bright', 'sharp', 'shadow'].includes(selected) ? <HStack>
+      <Text font="caption">强度</Text>
+      <Slider min={0} max={1} step={0.05} value={level}
+        onChanged={(n: number) => { draft.current = n; setLevel(n) }}
+        onEditingChanged={(editing: boolean) => { if (!editing) return choose(selected, draft.current) }} />
+      <Text font="caption" monospacedDigit>{`${Math.round(level * 100)}%`}</Text>
+    </HStack> : null}
+  </VStack>
+}
+
 function Scanner() {
   const dismiss = Navigation.useDismiss()
   const store = useObservable<Page[]>(() => [])
   const pages = store.value
   const setPages = (next: Page[]) => store.setValue(next)
-  const [index, setIndex] = useState(0)
+  const [selectedID, setSelectedID] = useState<string | null>(null)
   const { busy, setBusy, notice, setNotice, lock, run } = useOperation()
+  const index = Math.max(0, pages.findIndex(p => p.id === selectedID))
   const page = pages[index]
   const count = pages.length
   const active = useObservable<{ id: string } | null>(null)
 
+  const [allPages, setAllPages] = useState(false)
+  const [erasing, setErasing] = useState(false)
+  const [crop, setCrop] = useState<WebViewController | null>(null)
+  useEffect(() => () => { crop?.dispose() }, [crop])
+
   function update(replacement: Page) {
-    setPages(pages.map((p, i) => i === index ? replacement : p))
+    setPages(store.value.map(p => p.id === replacement.id ? replacement : p))
   }
 
   async function add(source: 'camera' | 'album') {
@@ -153,7 +205,7 @@ function Scanner() {
       setBusy(`正在识别第 ${next.length + 1} 页…`)
       next.push(await scan(image))
       setPages([...next])
-      setIndex(next.length - 1)
+      setSelectedID(next[next.length - 1].id)
     }
     if (source === 'camera') {
       do {
@@ -185,9 +237,9 @@ function Scanner() {
     return `已添加 ${added.length} 页` + (empty ? `，其中 ${empty} 页无文字` : '')
   }
 
-  function go(to: number) {
-    if (to < 0 || to >= count || lock.current) return
-    setIndex(to)
+  function select(id: string | number | null) {
+    if (typeof id !== 'string' || lock.current || active.value || !store.value.some(p => p.id === id)) return
+    setSelectedID(id)
     setNotice('')
   }
 
@@ -198,23 +250,24 @@ function Scanner() {
       || offset < 0 || offset > current.length || indices.some(i => !Number.isInteger(i) || !current[i])) return
     const next = current.filter((_, i) => !from.has(i))
     next.splice(offset, 0, ...indices.map(i => current[i]))
-    const selected = next.findIndex(p => p.id === page.id)
-    if (selected < 0) return
     setPages(next)
-    setIndex(selected)
     setNotice('')
   }
 
   async function removePage() {
     if (!await Dialog.confirm({ title: `移除第 ${index + 1} 页？`, message: '本页和校对文字将从本次扫描中移除，不影响相册原图。', confirmLabel: '移除', cancelLabel: '取消' })) return
     const next = pages.filter(p => p.id !== page.id)
-    setIndex(Math.max(0, Math.min(index, next.length - 1)))
+    if (next.length < 2) setAllPages(false)
+    setSelectedID(next[Math.min(index, next.length - 1)]?.id ?? null)
     setPages(next)
   }
 
-  async function preview() {
+  async function preview(item: Page) {
+    const position = store.value.findIndex(p => p.id === item.id)
+    if (position < 0) return
+    setSelectedID(item.id)
     await Navigation.present({
-      element: <ImagePreview image={picture(page)} title={`${index + 1} / ${count}`} />,
+      element: <ImagePreview image={picture(item)} title={`${position + 1} / ${count}`} />,
       modalPresentationStyle: 'pageSheet'
     })
   }
@@ -226,25 +279,69 @@ function Scanner() {
     })
   }
 
-  async function enhance() {
-    const result = await editImage(page.original, page.edits)
-    if (!result) return
-    const restore = 'restore' in result
-    const jpeg = restore ? page.original : Data.fromBase64String(result.jpeg)
-    if (!jpeg) throw new Error('无法读取校正后的图片。')
-    setBusy('更新页面…')
-    const next = await applyEdit(page, jpeg, restore ? undefined : result.edits)
+  async function processed(item: Page, edits?: Edits) {
+    const jpeg = edits ? (await renderImages(item.original, edits))[0] : item.original
+    if (!jpeg) throw new Error('无法读取处理后的图片。')
+    return applyEdit(item, jpeg, edits)
+  }
+
+  async function apply(edits?: Edits) {
+    const next = await processed(page, edits)
     update(next)
-    const message = restore ? '已还原原图' : '已应用校正'
-    if (next.status === 'edited') return `${message}，保留了手动校对的文字`
-    if (next.status === 'failed') return `${message}，识别失败，请重新识别`
-    return message
+    if (next.status === 'failed') return '图片已更新，文字识别失败，可重新识别'
+    if (next.status === 'edited') return '已保留手动校对的文字'
+  }
+
+  function filter(mode: Mode, strength = page.edits?.strength ?? 0.65) {
+    const batch = count > 1 && allPages
+    const same = (p: Page) => (p.edits?.mode ?? 'color') === mode && (p.edits?.strength ?? 0.65) === strength
+    if (batch ? pages.every(same) : same(page)) return
+    return run('正在应用' + filterTitles[mode] + '…', async () => {
+      if (mode === 'erase' && !await Dialog.confirm({
+        title: batch ? '对所有页去除手写？' : '去除手写？',
+        message: '自动淡化红蓝笔迹，也可能影响彩色正文和印章。黑笔可用手动擦除；切回原图可恢复。',
+        confirmLabel: '应用', cancelLabel: '取消'
+      })) return
+      const settings = (p: Page) => ({ ...modified(p.edits, mode), strength })
+      if (!batch) return apply(settings(page))
+      const next = pages.slice()
+      for (let i = 0; i < count; i++) {
+        if (same(pages[i])) continue
+        setBusy(`正在处理 ${i + 1} / ${count}`)
+        next[i] = await processed(pages[i], settings(pages[i]))
+      }
+      setPages(next)
+      const failed = next.filter(p => p.status === 'failed').length
+      return `已应用到 ${count} 页` + (failed ? `，${failed} 页文字需重新识别` : '')
+    })
+  }
+
+  async function startCrop(erase = false) {
+    const web = new WebViewController({ ephemeral: true })
+    try {
+      await web.addScriptMessageHandler('cancel', () => setCrop(null))
+      await web.addScriptMessageHandler('finish', (edits: Edits) => {
+        setCrop(null)
+        return run(erase ? '正在擦除…' : '正在校正…', () => apply(edits))
+      })
+      if (!await web.loadHTML(editorHTML(page.original.toBase64String(), page.edits, erase))) throw new Error('无法打开四角校正。')
+      setErasing(erase)
+      setCrop(web)
+    } catch (error) {
+      web.dispose()
+      throw error
+    }
   }
 
   async function close() {
     if (lock.current) return
     if (!count || await Dialog.confirm({ title: '结束本次扫描？', message: '本次扫描不会自动存档。请先保存 PDF 或复制需要的文字。', confirmLabel: '结束', cancelLabel: '返回' })) dismiss()
   }
+
+  if (crop) return <NavigationStack>
+    <WebView controller={crop} navigationTitle={erasing ? '手动擦除' : '四角校正'} navigationBarTitleDisplayMode="inline"
+      toolbar={{ cancellationAction: <Button action={() => setCrop(null)}><Image systemName="xmark" /></Button> }} />
+  </NavigationStack>
 
   return <NavigationStack>
     <ScrollView navigationTitle="scanner" navigationBarTitleDisplayMode="inline"
@@ -265,41 +362,79 @@ function Scanner() {
             <Button buttonStyle="bordered" action={() => run('选择照片…', () => add('album'))}>
               <HStack spacing={6} frame={{ maxWidth: 'infinity', alignment: 'center' }}>
                 <Image systemName="photo.on.rectangle" />
-                <Text>相册多选</Text>
+                <Text>导入图片</Text>
               </HStack>
             </Button>
           </HStack>
           {busy || notice ? <Text font="footnote" foregroundStyle="secondary">{busy || notice}</Text> : null}
         </VStack>
-        {page ? <VStack padding spacing={12} background={<RoundedRectangle cornerRadius={20} fill="secondarySystemGroupedBackground" />}>
-          <HStack>
-            <Button title="上一页" buttonStyle="borderless" disabled={index === 0} action={() => go(index - 1)} />
-            <Spacer />
-            <Text font="headline">{`${index + 1} / ${count}`}</Text>
-            <Spacer />
-            <Button title="下一页" buttonStyle="borderless" disabled={index === count - 1} action={() => go(index + 1)} />
-          </HStack>
-          <Button buttonStyle="plain" action={() => run('打开预览…', preview)}>
-            <Image image={page.preview} resizable scaleToFit frame={{ maxWidth: 'infinity', height: 165 }} />
-          </Button>
-          <HStack>
-            <Button title="校正与增强" systemImage="crop.rotate" buttonStyle="borderless" action={() => run('调整图片…', enhance)} />
-            <Spacer />
-            <Button title="文字识别" systemImage="text.viewfinder" buttonStyle="borderless" action={() => run('查看文字…', showText)} />
-          </HStack>
+        {page ? <VStack padding spacing={9} background={<RoundedRectangle cornerRadius={20} fill="secondarySystemGroupedBackground" />}>
+          <ScrollView axes="horizontal" scrollIndicator="hidden" scrollTargetBehavior="paging"
+            scrollPosition={{ value: page.id, anchor: 'center', onChanged: select }}
+            frame={{ height: 280 }}>
+            <LazyHStack spacing={0} scrollTargetLayout>
+              {pages.map(item => <VStack key={item.id} spacing={0}
+                containerRelativeFrame={{ axes: 'horizontal', count: 1, span: 1, spacing: 0 }}>
+                <Image image={item.preview} resizable scaleToFit frame={{ maxWidth: 'infinity', height: 280 }}
+                  onTapGesture={() => run('打开预览…', () => preview(item))} />
+              </VStack>)}
+            </LazyHStack>
+          </ScrollView>
+          {count > 1 ? <HStack spacing={12}>
+            <Button buttonStyle="plain" disabled={index === 0} action={() => select(pages[index - 1]?.id)}>
+              <Image systemName="arrowtriangle.left.fill" font={12} frame={{ width: 44, height: 36 }} />
+            </Button>
+            <Text font="subheadline" monospacedDigit>{`${index + 1} / ${count}`}</Text>
+            <Button buttonStyle="plain" disabled={index === count - 1} action={() => select(pages[index + 1]?.id)}>
+              <Image systemName="arrowtriangle.right.fill" font={12} frame={{ width: 44, height: 36 }} />
+            </Button>
+          </HStack> : null}
           {count > 1 ? <VStack spacing={6}>
-            <ScrollView axes="horizontal" frame={{ height: 84 }}>
-              <LazyHGrid rows={[{ size: 80 }]} spacing={8}>
+            <ScrollView axes="horizontal" frame={{ height: 64 }}>
+              <LazyHGrid rows={[{ size: 60 }]} spacing={8}>
                 <ReorderableForEach active={active} data={pages.map(p => ({ id: p.id }))} onMove={move}
                   builder={(item: { id: string }, i: number) => <VStack key={item.id} spacing={3}
-                    onTapGesture={() => go(i)} frame={{ width: 62, height: 78 }}
+                    onTapGesture={() => select(item.id)} frame={{ width: 52, height: 58 }}
                     background={<RoundedRectangle cornerRadius={10} fill={item.id === page.id ? 'blue' : 'tertiarySystemFill'} />}>
-                    <Image image={pages[i].preview} resizable scaleToFit frame={{ width: 54, height: 52 }} />
+                    <Image image={pages[i].preview} resizable scaleToFit frame={{ width: 44, height: 34 }} />
                     <Text font="caption" foregroundStyle={item.id === page.id ? 'white' : 'secondary'}>{String(i + 1)}</Text>
                   </VStack>} />
               </LazyHGrid>
             </ScrollView>
           </VStack> : null}
+          {count > 1 || page.edits?.mode === 'erase' ? <HStack>
+            {page.edits?.mode === 'erase' ? <Button title="手动擦除" systemImage="eraser" buttonStyle="borderless" action={() => run('打开擦除…', () => startCrop(true))} /> : null}
+            <Spacer />
+            {count > 1 ? <Button buttonStyle="plain" action={() => setAllPages(!allPages)}>
+              <HStack spacing={5}>
+                <Image systemName={allPages ? 'checkmark.circle.fill' : 'circle'} foregroundStyle={allPages ? '#00AB92' : 'secondary'} />
+                <Text font="footnote" foregroundStyle="secondary">应用到所有页</Text>
+              </HStack>
+            </Button> : null}
+          </HStack> : null}
+          <FilterStrip key={page.id} page={page} choose={filter} />
+          <HStack spacing={4}>
+            <Button buttonStyle="plain" action={() => run('正在旋转…', () => apply(modified(page.edits, 'rotate')))}>
+              <VStack spacing={5} frame={{ maxWidth: 'infinity' }}>
+                <Image systemName="rotate.right" font={19} /><Text font="caption">旋转 90°</Text>
+              </VStack>
+            </Button>
+            <Button buttonStyle="plain" action={() => run('打开校正…', startCrop)}>
+              <VStack spacing={5} frame={{ maxWidth: 'infinity' }}>
+                <Image systemName="crop" font={19} /><Text font="caption">四角校正</Text>
+              </VStack>
+            </Button>
+            <Button buttonStyle="plain" disabled={!page.edits} action={() => run('正在还原…', () => apply())}>
+              <VStack spacing={5} frame={{ maxWidth: 'infinity' }}>
+                <Image systemName="arrow.uturn.backward" font={19} /><Text font="caption">还原原图</Text>
+              </VStack>
+            </Button>
+            <Button buttonStyle="plain" action={() => run('查看文字…', showText)}>
+              <VStack spacing={5} frame={{ maxWidth: 'infinity' }}>
+                <Image systemName="text.viewfinder" font={19} /><Text font="caption">文字识别</Text>
+              </VStack>
+            </Button>
+          </HStack>
         </VStack> : null}
         {page ? <VStack padding spacing={12} background={<RoundedRectangle cornerRadius={20} fill="secondarySystemGroupedBackground" />}>
           <Text font="subheadline" foregroundStyle="secondary">{`导出 PDF · 共 ${count} 页`}</Text>

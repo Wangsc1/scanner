@@ -1,8 +1,8 @@
 {
   "name": "scanner",
   "localizedNames": {"zh":"scanner","en":"scanner"},
-  "version": "1.2.0",
-  "description": "连续拍照或相册多选，四角拉正、旋转、灰度和黑白增强。导出多页 PDF，识别并校对中英文，复制单页或全文。",
+  "version": "1.3.0",
+  "description": "连续拍照或批量导入图片，左右滑动切页，四角校正、旋转和十种本地滤镜，支持批量应用。导出多页 PDF，识别并校对中英文，复制单页或全文。",
   "localizedDescriptions": {},
   "icon": "doc.viewfinder",
   "color": "rgba(0, 139, 147,1)",
