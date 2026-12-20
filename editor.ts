@@ -354,12 +354,15 @@ html,body{overflow:hidden;overscroll-behavior:none}
 body.crop{position:fixed;inset:0;touch-action:none}
 body.crop,body.erase{color-scheme:light dark;background:#f2f2f7;color:#1c1c1e;padding:12px 16px max(16px,env(safe-area-inset-bottom))}
 main,#stage{background:white;border-radius:20px}
+#loupe{position:fixed;pointer-events:none;z-index:4;border-radius:50%;box-shadow:0 0 0 2px #fff,0 0 0 3px #0002,0 5px 16px #0003}
+@media(prefers-color-scheme:dark){#loupe{box-shadow:0 0 0 2px #888,0 5px 18px #0009}}
 button{background:white;font-size:16px;font-weight:500;min-height:46px;border-radius:15px}
 #toggle{color:#007d70}#apply{background:#007d70;color:white}
 @media(prefers-color-scheme:dark){body.crop,body.erase{background:#000;color:#fff}main,#stage,button{background:#1c1c1e}#toggle{color:#59dfca}#apply{background:#006d62}}
 </style></head><body class="${erasing ? 'erase' : 'crop'}">
 <main><div id="surface"><canvas id="display"></canvas><svg id="handles"></svg></div></main>
 <footer>${erasing ? '<button id="cancel">取消</button>' : ''}<button id="toggle">预览</button>${erasing ? '<button id="apply">应用</button>' : ''}</footer>
+<canvas id="loupe" aria-hidden="true" hidden></canvas>
 <div id="stage"></div>
 <script>
 'use strict';
@@ -368,7 +371,36 @@ const img=new Image(), source=document.createElement('canvas');
 const edits=${JSON.stringify(previous || { points: [[0,0],[1,0],[1,1],[0,1]], turns: 0, mode: 'color' })};
 const erasing=${erasing};
 if(!erasing)edits.crop='manual';
-let preview=false, drag=-1, ready=false, line=null;
+let preview=false, drag=-1, ready=false, line=null, pointer=null;
+const loupe=$('#loupe');
+function drawLoupe(r,p){
+ if(drag<0||preview||erasing||!ready||!r.width||!r.height){loupe.hidden=true;return}
+ const [x,y]=p[drag],cx=r.left+x,cy=r.top+y,area=main.getBoundingClientRect();
+ const side=Math.round(Math.min(120,area.width*.38,area.height*.47)),half=side/2,mag=2.6;
+ if(side<36){loupe.hidden=true;return}
+ const left=area.left+6,right=area.right-side-6,top=area.top+6,bottom=area.bottom-side-6;
+ let X=Math.min(right,Math.max(left,cx-half)),Y=cy-side-32;
+ if(Y<top){
+  if(cy+32<=bottom)Y=cy+32;
+  else{X=cx<area.left+area.width/2?right:left;Y=Math.max(top,Math.min(bottom,cy-half))}
+ }
+ const pixels=Math.round(side*Math.min(3,window.devicePixelRatio||1));
+ if(loupe.width!==pixels){loupe.width=pixels;loupe.height=pixels}
+ loupe.style.width=side+'px';loupe.style.height=side+'px';
+ loupe.style.left=Math.round(X)+'px';loupe.style.top=Math.round(Y)+'px';
+ const c=loupe.getContext('2d'),scale=pixels/side;
+ c.setTransform(scale,0,0,scale,0,0);c.fillStyle='#dedede';c.fillRect(0,0,side,side);
+ // Sample the oriented source, not the scaled preview or the SVG drag handle.
+ const sw=side*source.width/(mag*r.width),sh=side*source.height/(mag*r.height);
+ c.drawImage(source,edits.points[drag][0]*source.width-sw/2,edits.points[drag][1]*source.height-sh/2,sw,sh,0,0,side,side);
+ c.beginPath();c.lineJoin='miter';
+ for(const i of [(drag+3)%4,drag,(drag+1)%4]){
+  const u=half+(p[i][0]-x)*mag,v=half+(p[i][1]-y)*mag;
+  if(i===(drag+3)%4)c.moveTo(u,v);else c.lineTo(u,v);
+ }
+ c.strokeStyle='rgba(255,255,255,.82)';c.lineWidth=4;c.stroke();
+ c.strokeStyle='#08a98c';c.lineWidth=2.5;c.stroke();loupe.hidden=false;
+}
 if(erasing){edits.strokes=edits.strokes||[];$('#toggle').textContent='撤销';}
 const clamp=(n,m)=>Math.max(0,Math.min(n,m));
 function valid(p){
@@ -379,23 +411,31 @@ function size(){
  surface.style.width=display.width*k+'px';surface.style.height=display.height*k+'px';drawHandles();
 }
 function drawHandles(){
- handles.style.display=preview||erasing?'none':'block';if(preview||erasing)return;
+ handles.style.display=preview||erasing?'none':'block';if(preview||erasing){loupe.hidden=true;return}
  const r=surface.getBoundingClientRect(),p=edits.points.map(([x,y])=>[x*r.width,y*r.height]);
+ drawLoupe(r,p);
  handles.innerHTML='<path fill="#0008" fill-rule="evenodd" d="M0 0 H'+r.width+' V'+r.height+' H0 Z M'+p.join(' L')+' Z"/><polygon points="'+p.join(' ')+'" stroke="#51edd7" stroke-width="2" fill="none"/>'+p.map(([x,y],i)=>'<circle cx="'+x+'" cy="'+y+'" r="'+(drag===i?13:10)+'" fill="#fcfffe" stroke="#0a9885" stroke-width="3"/>').join('');
 }
 function point(e){const r=surface.getBoundingClientRect();return [clamp((e.clientX-r.left)/r.width,1),clamp((e.clientY-r.top)/r.height,1)]}
 main.onpointerdown=e=>{
+ if(!e.isPrimary||pointer!==null)return;
  if(erasing&&ready){if(e.target!==display||!e.isPrimary)return;main.setPointerCapture(e.pointerId);line=[point(e)];edits.strokes.push(line);paint(display.getContext('2d'),[line],display.width,display.height);return}
  if(preview||!ready)return;const r=surface.getBoundingClientRect();let best=44;
  edits.points.forEach(([x,y],i)=>{const d=Math.hypot(e.clientX-r.left-x*r.width,e.clientY-r.top-y*r.height);if(d<best){best=d;drag=i}});
- if(drag>=0){main.setPointerCapture(e.pointerId);drawHandles()}
+ if(drag>=0){pointer=e.pointerId;main.setPointerCapture(pointer);drawHandles()}
 };
 main.onpointermove=e=>{
  if(erasing&&line&&e.isPrimary){const prev=line[line.length-1],next=point(e);line.push(next);paint(display.getContext('2d'),[[prev,next]],display.width,display.height);return}
- if(drag<0)return;const r=surface.getBoundingClientRect(),p=edits.points.slice();p[drag]=[clamp((e.clientX-r.left)/r.width,1),clamp((e.clientY-r.top)/r.height,1)];
+ if(drag<0||pointer!==e.pointerId)return;const r=surface.getBoundingClientRect(),p=edits.points.slice();p[drag]=[clamp((e.clientX-r.left)/r.width,1),clamp((e.clientY-r.top)/r.height,1)];
  if(valid(p)){edits.points=p;drawHandles()}
 };
-main.onpointerup=main.onpointercancel=main.onlostpointercapture=()=>{line=null;drag=-1;drawHandles()};
+function endDrag(e){
+ if(e&&pointer!==null&&e.pointerId!==pointer)return;
+ pointer=null;line=null;drag=-1;loupe.hidden=true;drawHandles();
+}
+main.onpointerup=main.onpointercancel=main.onlostpointercapture=endDrag;
+window.addEventListener('blur',()=>endDrag());
+document.addEventListener('visibilitychange',()=>{if(document.hidden)endDrag()});
 ${kernel}
 function render(){
  if(!ready)return;
@@ -413,7 +453,7 @@ function render(){
 
  size();
 }
-$('#toggle').onclick=()=>{if(erasing)edits.strokes.pop();else preview=!preview;render()};
+$('#toggle').onclick=()=>{if(erasing)edits.strokes.pop();else{endDrag();preview=!preview}render()};
 window.getCropEdits=()=>ready&&valid(edits.points)?edits:null;
 if(erasing){
  $('#cancel').onclick=()=>window.webkit.messageHandlers.cancel.postMessage(null);
