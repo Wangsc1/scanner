@@ -1,7 +1,7 @@
 import {
-  Button, Form, GeometryReader, HStack, Image, MagnifyGesture, Navigation, NavigationStack, Script, Section,
+  Button, DragGesture, Form, GeometryReader, HStack, Image, MagnifyGesture, Navigation, NavigationStack, Script, Section,
   LazyHGrid, LazyHStack, ReorderableForEach, RoundedRectangle, ScrollView, Slider, Spacer, Text, TextField,
-  VStack, WebView, useEffect, useObservable, useRef, useState
+  VStack, useEffect, useObservable, useRef, useState
 } from 'scripting'
 import { applyEdit, copyText, exportPDF, picture, preparePage, recognize } from './scan'
 import { captureDocuments } from './camera'
@@ -10,14 +10,14 @@ import { closeRenderer, editorHTML, filterTitles, modes, modified, renderImages 
 import type { Edits, Mode } from './editor'
 import type { Page } from './scan'
 
-function useOperation() {
+function useOperation(showBusy = true) {
   const [busy, setBusy] = useState(false)
   const lock = useRef(false)
 
   async function run(operation: () => Promise<unknown>) {
     if (lock.current) return
     lock.current = true
-    setBusy(true)
+    if (showBusy) setBusy(true)
 
     try {
       await operation()
@@ -25,7 +25,7 @@ function useOperation() {
       await Dialog.alert({ title: '操作未完成', message: error instanceof Error ? error.message : String(error) })
     } finally {
       lock.current = false
-      setBusy(false)
+      if (showBusy) setBusy(false)
     }
   }
 
@@ -64,10 +64,10 @@ function TextRecognition({ pages, index, onChange }: {
 
   return <NavigationStack>
     <Form navigationTitle="文字识别" navigationBarTitleDisplayMode="inline"
-      toolbar={{ confirmationAction: <Button title="完成" action={() => dismiss()} disabled={busy} /> }}
-      disabled={busy} interactiveDismissDisabled={busy} scrollDismissesKeyboard="interactively">
+      toolbar={{ confirmationAction: <Button title="完成" action={() => { if (!lock.current) dismiss() }} /> }}
+      interactiveDismissDisabled={busy} scrollDismissesKeyboard="interactively">
       <Section header={<Text>{`第 ${index + 1} 页`}</Text>}>
-        <TextField key={String(index)} title="本页文字" value={page.text} axis="vertical" lineLimit={{ min: 8, max: 24 }}
+        <TextField key={String(index)} title="本页文字" disabled={busy} value={page.text} axis="vertical" lineLimit={{ min: 8, max: 24 }}
           onChanged={(text: string) => {
             if (lock.current) return
             update({ ...page, text, status: 'edited' })
@@ -200,18 +200,35 @@ function Scanner() {
   const pages = store.value
   const setPages = (next: Page[]) => store.setValue(next)
   const [selectedID, setSelectedID] = useState<string | null>(null)
-  const { busy, lock, run } = useOperation()
+  const { lock, run } = useOperation(false)
   const index = Math.max(0, pages.findIndex(p => p.id === selectedID))
   const page = pages[index]
   const count = pages.length
   const active = useObservable<{ id: string } | null>(null)
 
   const [comparing, setComparing] = useState<string | null>(null)
-  useEffect(() => { setComparing(null) }, [selectedID, busy])
+  const press = useRef<{ id: string, start: number, wasOn: boolean, ended: number } | null>(null)
+  useEffect(() => { press.current = null; setComparing(null) }, [selectedID, page?.preview])
+
+  function beginCompare() {
+    if (!page.comparison || lock.current || press.current?.ended === 0) return
+    const wasOn = comparing === page.id
+    press.current = { id: page.id, start: Date.now(), wasOn, ended: 0 }
+    setComparing(wasOn ? null : page.id)
+  }
+
+  function finishCompare(fromButton: boolean) {
+    const event = press.current
+    if (!page.comparison || lock.current) return
+    if (event && event.id === page.id && !event.ended) {
+      event.ended = Date.now()
+      const hold = event.ended - event.start >= 220
+      setComparing((hold ? event.wasOn : !event.wasOn) ? page.id : null)
+    } else if (fromButton && (!event || Date.now() - event.ended > 100)) {
+      setComparing(comparing === page.id ? null : page.id)
+    }
+  }
   const [allPages, setAllPages] = useState(false)
-  const [erasing, setErasing] = useState(false)
-  const [crop, setCrop] = useState<WebViewController | null>(null)
-  useEffect(() => () => { crop?.dispose() }, [crop])
 
   function update(replacement: Page) {
     setPages(store.value.map(p => p.id === replacement.id ? replacement : p))
@@ -268,7 +285,8 @@ function Scanner() {
   }
 
   function select(id: string | number | null) {
-    if (typeof id !== 'string' || lock.current || active.value || !store.value.some(p => p.id === id)) return
+    if (typeof id !== 'string' || active.value || !store.value.some(p => p.id === id)) return
+    if (id === selectedID) return
     setComparing(null)
     setSelectedID(id)
   }
@@ -320,6 +338,7 @@ function Scanner() {
   }
 
   async function apply(edits?: Edits) {
+    setComparing(null)
     const next = await processed(page, edits)
     update(next)
   }
@@ -327,6 +346,8 @@ function Scanner() {
   function filter(mode: Mode, strength = page.edits?.strength ?? 0.65) {
     const batch = count > 1 && allPages
     const same = (p: Page) => (p.edits?.mode ?? 'color') === mode && (p.edits?.strength ?? 0.65) === strength
+    if (lock.current) return
+    setComparing(null)
     if (batch ? pages.every(same) : same(page)) return
     return run(async () => {
       const settings = (p: Page) => ({ ...modified(p.edits, mode), strength })
@@ -342,19 +363,17 @@ function Scanner() {
 
   async function startCrop(erase = false) {
     const web = new WebViewController({ ephemeral: true })
+    const result: { edits?: Edits } = {}
     try {
-      await web.addScriptMessageHandler('cancel', () => setCrop(null))
+      await web.addScriptMessageHandler('cancel', () => web.dismiss())
       await web.addScriptMessageHandler('finish', (edits: Edits) => {
-        setCrop(null)
-        return run(() => apply(edits))
+        result.edits = edits
+        web.dismiss()
       })
       if (!await web.loadHTML(editorHTML(page.original.toBase64String(), page.edits, erase))) throw new Error('无法打开四角校正。')
-      setErasing(erase)
-      setCrop(web)
-    } catch (error) {
-      web.dispose()
-      throw error
-    }
+      await web.present({ navigationTitle: erase ? '手动擦除' : '四角校正' })
+    } finally { web.dispose() }
+    if (result.edits) await apply(result.edits)
   }
 
   async function close() {
@@ -362,18 +381,13 @@ function Scanner() {
     if (!count || await Dialog.confirm({ title: '结束本次扫描？', message: '本次扫描不会自动存档。请先保存 PDF 或复制需要的文字。', confirmLabel: '结束', cancelLabel: '返回' })) dismiss()
   }
 
-  if (crop) return <NavigationStack>
-    <WebView controller={crop} navigationTitle={erasing ? '手动擦除' : '四角校正'} navigationBarTitleDisplayMode="inline"
-      toolbar={{ cancellationAction: <Button action={() => setCrop(null)}><Image systemName="xmark" /></Button> }} />
-  </NavigationStack>
-
   return <NavigationStack>
     <ScrollView navigationTitle="scanner" navigationBarTitleDisplayMode="inline"
       toolbar={{
-        cancellationAction: <Button disabled={busy} action={close}><Image systemName="xmark" /></Button>,
-        ...(page ? { primaryAction: <Button disabled={busy} action={() => run(removePage)}><Image systemName="trash" /></Button> } : {})
+        cancellationAction: <Button action={close}><Image systemName="xmark" /></Button>,
+        ...(page ? { primaryAction: <Button action={() => run(removePage)}><Image systemName="trash" /></Button> } : {})
       }} background="systemGroupedBackground">
-      <VStack padding spacing={16} disabled={busy}>
+      <VStack padding spacing={16}>
         <VStack padding spacing={12} background={<RoundedRectangle cornerRadius={20} fill="secondarySystemGroupedBackground" />}>
           {!page ? <VStack spacing={10} padding frame={{ maxWidth: 'infinity' }}>
             <Image systemName="doc.viewfinder" font={48} foregroundStyle="teal" />
@@ -416,13 +430,16 @@ function Scanner() {
               </Button> : null}
             </HStack>
             <Spacer />
-            <HStack spacing={4} frame={{ width: 70, height: 40 }}
-              foregroundStyle={comparing === page.id ? '#00AB92' : page.comparison ? 'primary' : 'secondary'}
-              onLongPressGesture={{ minDuration: 9000, perform: () => setComparing(null),
-                onPressingChanged: (down: boolean) => setComparing(down && page.comparison && !lock.current ? page.id : null) }}>
-              <Image systemName="rectangle.lefthalf.inset.filled" font={15} />
-              <Text font="subheadline">对比</Text>
-            </HStack>
+            <Button buttonStyle="plain" disabled={!page.comparison} action={() => finishCompare(true)}
+              simultaneousGesture={DragGesture({ minDistance: 0 })
+                .onChanged(beginCompare).onEnded(() => finishCompare(false))}>
+              <HStack spacing={4} frame={{ width: 70, height: 40 }}
+                background={<RoundedRectangle cornerRadius={12} fill={comparing === page.id ? '#00AB92' : 'tertiarySystemFill'} />}
+                foregroundStyle={comparing === page.id ? 'white' : 'primary'}>
+                <Image systemName="rectangle.lefthalf.filled" font={15} />
+                <Text font="subheadline">{!page.comparison ? '原图' : comparing === page.id ? '返回' : '对比'}</Text>
+              </HStack>
+            </Button>
           </HStack>
           {count > 1 ? <VStack spacing={6}>
             <ScrollView axes="horizontal" frame={{ height: 64 }}>
@@ -440,7 +457,7 @@ function Scanner() {
           {count > 1 || page.edits?.mode === 'erase' ? <HStack>
             {page.edits?.mode === 'erase' ? <Button title="手动擦除" systemImage="eraser" buttonStyle="borderless" action={() => run(() => startCrop(true))} /> : null}
             <Spacer />
-            {count > 1 ? <Button buttonStyle="plain" action={() => setAllPages(!allPages)}>
+            {count > 1 ? <Button buttonStyle="plain" action={() => { if (!lock.current) setAllPages(!allPages) }}>
               <HStack spacing={5}>
                 <Image systemName={allPages ? 'checkmark.circle.fill' : 'circle'} foregroundStyle={allPages ? '#00AB92' : 'secondary'} />
                 <Text font="footnote" foregroundStyle="secondary">应用到所有页</Text>
