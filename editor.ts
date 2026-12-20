@@ -357,19 +357,24 @@ export function editorHTML(base64: string, previous?: Edits, erasing = false) {
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
 <style>
-*{box-sizing:border-box;-webkit-user-select:none;-webkit-touch-callout:none}body{margin:0;height:100dvh;font:15px -apple-system,sans-serif;display:flex;flex-direction:column;gap:10px;padding:12px 12px max(14px,env(safe-area-inset-bottom))}footer{display:flex;gap:8px}button{color:inherit;font:inherit;padding:10px 6px;border:0;border-radius:12px;flex:1;white-space:nowrap}button:active{opacity:.7}main{position:relative;min-height:100px;flex:1;display:grid;place-items:center;touch-action:none}#surface{position:absolute;touch-action:none}canvas{width:100%;height:100%;display:block}svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}#stage{position:fixed;inset:0;display:grid;place-items:center;z-index:5}[hidden]{display:none!important}@media(max-height:450px){body{gap:4px;padding:4px 12px}button{padding:5px}}
+*{box-sizing:border-box;-webkit-user-select:none;-webkit-touch-callout:none}body{margin:0;height:100dvh;font:15px -apple-system,sans-serif;display:flex;flex-direction:column;gap:10px;padding:12px 12px max(14px,env(safe-area-inset-bottom))}footer{display:flex;gap:8px}button{color:inherit;font:inherit;padding:10px 6px;border:0;border-radius:12px;flex:1;white-space:nowrap}button:active{opacity:.7}main{position:relative;min-height:100px;flex:1;display:grid;place-items:center;touch-action:none}#surface{position:absolute;touch-action:none}canvas{width:100%;height:100%;display:block}#handles{position:absolute;inset:0;width:100%;height:100%;overflow:visible}#stage{position:fixed;inset:0;display:grid;place-items:center;z-index:5}[hidden]{display:none!important}@media(max-height:450px){body{gap:4px;padding:4px 12px}button{padding:5px}}
 html,body{overflow:hidden;overscroll-behavior:none}
 body.crop{position:fixed;inset:0;touch-action:none}
 body.crop,body.erase{color-scheme:light dark;background:#f2f2f7;color:#1c1c1e;padding:12px 16px max(16px,env(safe-area-inset-bottom))}
-main,#stage{background:white;border-radius:20px}
+main,#stage{background:white;border-radius:18px}
+main,footer button{box-shadow:inset 0 0 0 .5px #3c3c4319,0 3px 9px #0000000b}
+#surface{box-shadow:0 2px 6px #0002}
 #loupe{position:fixed;pointer-events:none;z-index:4;border-radius:50%;box-shadow:0 0 0 2px #fff,0 0 0 3px #0002,0 5px 16px #0003}
 @media(prefers-color-scheme:dark){#loupe{box-shadow:0 0 0 2px #888,0 5px 18px #0009}}
 button{background:white;font-size:16px;font-weight:500;min-height:46px;border-radius:15px}
-#toggle{color:#007d70}#apply{background:#007d70;color:white}
-@media(prefers-color-scheme:dark){body.crop,body.erase{background:#000;color:#fff}main,#stage,button{background:#1c1c1e}#toggle{color:#59dfca}#apply{background:#006d62}}
+#toggle{display:flex;align-items:center;justify-content:center;gap:7px;color:#006f63;font-weight:600}
+#toggle>*{pointer-events:none}
+#toggle svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+#apply{background:#007567;color:white}
+@media(prefers-color-scheme:dark){body.crop,body.erase{background:#000;color:#fff}main,#stage,button{background:#1c1c1e}main,footer button{box-shadow:inset 0 0 0 .5px #ffffff1c}#toggle{color:#67e2c6}#apply{background:#006e62}}
 </style></head><body class="${erasing ? 'erase' : 'crop'}">
 <main><div id="surface"><canvas id="display"></canvas><svg id="handles"></svg></div></main>
-<footer>${erasing ? '<button id="cancel">取消</button>' : ''}<button id="toggle">预览</button>${erasing ? '<button id="apply">应用</button>' : ''}</footer>
+<footer>${erasing ? '<button id="cancel">取消</button>' : ''}<button id="toggle"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="toggleIcon"/></svg><span>预览</span></button>${erasing ? '<button id="apply">应用</button>' : ''}</footer>
 <canvas id="loupe" aria-hidden="true" hidden></canvas>
 <div id="stage"></div>
 <script>
@@ -417,7 +422,10 @@ function drawLoupe(r,p){
  c.strokeStyle='rgba(255,255,255,.82)';c.lineWidth=4;c.stroke();
  c.strokeStyle='#08a98c';c.lineWidth=2.5;c.stroke();loupe.hidden=false;
 }
-if(erasing){edits.strokes=edits.strokes||[];$('#toggle').textContent='撤销';}
+function toggleLabel(title,path){
+ $('#toggle span').textContent=title;$('#toggleIcon').setAttribute('d',path);
+}
+if(erasing){edits.strokes=edits.strokes||[];toggleLabel('撤销','M9 5L3 11L9 17M3 11H15A5 5 0 0 1 15 21H12')}
 const clamp=(n,m)=>Math.max(0,Math.min(n,m));
 function valid(p){
  return p.every(([x,y],i)=>{const [a,b]=p[(i+1)%4],[u,v]=p[(i+2)%4];return (a-x)*(v-b)-(b-y)*(u-a)>.002 && Math.hypot(a-x,b-y)>.025});
@@ -471,7 +479,8 @@ function render(){
  if(preview&&edits.strokes?.length)orient();
  display.width=out.width;display.height=out.height;const c=display.getContext('2d');
  if(preview)c.putImageData(out,0,0);else c.drawImage(source,0,0);
- $('#toggle').textContent=preview?'调整四角':'预览';
+ if(preview)toggleLabel('调整四角','M3 8V3H8M16 3H21V8M21 16V21H16M8 21H3V16M8 8H16V16H8Z');
+ else toggleLabel('预览','M1.5 12Q12 -4 22.5 12Q12 28 1.5 12ZM15 12A3 3 0 1 1 9 12A3 3 0 1 1 15 12');
 
  size();
 }

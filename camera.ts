@@ -82,12 +82,12 @@ main,#frame,video,#outline{position:absolute;inset:0;width:100%;height:100%;over
 #edge{fill:#ffd32942;stroke:#ffda4a;stroke-width:2;vector-effect:non-scaling-stroke;stroke-linejoin:round}
 header,footer{position:absolute;left:0;right:0;display:flex;align-items:center;padding:0 max(16px,env(safe-area-inset-left))}
 header{top:max(14px,calc(env(safe-area-inset-top) + 6px));justify-content:space-between;z-index:2}
-.round{display:grid;place-items:center;width:46px;height:46px;border-radius:50%;border:1px solid #ffffff50;background:#28282878;-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px)}
+.round{display:grid;place-items:center;width:46px;height:46px;border-radius:50%;border:1px solid #ffffff50;background:#15181c91;box-shadow:inset 0 1px 1px #fff3,0 2px 8px #0002;-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px)}
 button svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
 #done{background:#ffcf32;color:#17130a;border-color:#ffe387}#done svg{stroke-width:2.4}
 footer{bottom:0;padding-bottom:max(24px,calc(env(safe-area-inset-bottom) + 14px));flex-direction:column;gap:17px;padding-top:32px;background:linear-gradient(transparent,#0006 52%,#0007)}
-nav{display:flex;gap:16px;justify-content:center}nav button{display:flex;align-items:center;flex-direction:column;gap:7px;min-width:58px;font-size:12px;font-weight:500;white-space:nowrap;text-shadow:0 1px 5px #000}
-nav .round{width:50px;height:50px}nav button.on .round{color:#ffdc58}#auto.on .round:after{content:'A';position:absolute;right:9px;bottom:9px;border-radius:50%;background:#ffdc58;color:#151515;text-shadow:none;font:bold 10px/13px -apple-system,sans-serif;width:13px}
+nav{display:flex;gap:clamp(16px,5vw,25px);justify-content:center}nav button{display:flex;align-items:center;flex-direction:column;gap:7px;min-width:58px;font-size:12px;font-weight:500;white-space:nowrap;text-shadow:0 1px 5px #000}
+nav .round{width:50px;height:50px}nav button.on .round{color:#ffdc58;border-color:#ffdc5899}#auto.on .round:after{content:'A';position:absolute;right:5px;bottom:5px;border-radius:50%;background:#ffdc58;color:#151515;text-shadow:none;font:bold 10px/13px -apple-system,sans-serif;width:13px}
 #bottom{position:relative;width:100%;display:grid;place-items:center;height:80px}
 #shutter{width:78px;height:78px;border:3px solid white;padding:4px;border-radius:50%;background:#0003}#shutter:after{content:'';display:block;width:100%;height:100%;border-radius:50%;background:white}#shutter:active:after{transform:scale(.91)}
 #recent{position:absolute;left:6px;bottom:7px;width:50px;height:64px;background:#111b;border:1.5px solid white;border-radius:7px;box-shadow:0 2px 8px #0005}#recent img{width:100%;height:100%;object-fit:contain;display:block;border-radius:6px}#count{position:absolute;top:-7px;right:-8px;min-width:21px;padding:0 5px;border-radius:12px;color:#161616;background:#ffda4a;font-size:12px;font-weight:600;line-height:21px}
@@ -98,8 +98,8 @@ nav .round{width:50px;height:50px}nav button.on .round{color:#ffdc58}#auto.on .r
 #sheet article{background:#fafafaf2;color:#141414;border-radius:26px;padding:20px;min-width:min(300px,85vw);-webkit-backdrop-filter:blur(24px);backdrop-filter:blur(24px)}
 #sheet strong{font-size:18px}#question{display:block;color:#575757;font-size:14px;margin:6px 0 18px}#sheet div{display:flex;gap:10px}#sheet button{flex:1;background:#0000000c;border-radius:22px;font-weight:600;min-height:44px}#discard{color:#cb342c}
 @media(prefers-color-scheme:dark){#sheet article{background:#242424f2;color:white}#question{color:#ccc}#sheet button{background:#ffffff14}#discard{color:#ff857c}}
-#filters{position:absolute;bottom:95%;display:flex;gap:4px;padding:6px;background:#171719db;border-radius:24px;max-width:96vw}
-#filters button{font-size:14px;padding:11px 12px;border-radius:20px;white-space:nowrap}#filters .on{background:#ffda4a;color:#161616}
+#filters{position:absolute;bottom:95%;display:flex;gap:4px;padding:5px;background:#15181cde;box-shadow:inset 0 0 0 .5px #fff4,0 2px 10px #0003;border-radius:18px;max-width:96vw;-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}
+#filters button{font-size:14px;font-weight:500;min-height:44px;min-width:44px;padding:0 clamp(7px,3vw,14px);border-radius:14px;white-space:nowrap}#filters .on{background:#ffda4a;color:#161616}
 @media(max-height:460px){footer{gap:4px;padding-top:5px;padding-bottom:6px}#bottom{height:60px}#shutter{width:55px;height:55px}nav .round{width:42px;height:42px}nav button{gap:3px}#recent{width:40px;height:50px}}
 </style></head><body>
 <main><div id="frame"><video playsinline muted autoplay></video><svg id="outline" viewBox="0 0 1000 1000" preserveAspectRatio="none"><polygon id="edge"/></svg></div></main>
@@ -108,7 +108,7 @@ nav .round{width:50px;height:50px}nav button.on .round{color:#ffdc58}#auto.on .r
 <footer><section id="filters" hidden><button data-mode="color">原图</button><button data-mode="hd">智能高清</button><button data-mode="gray">灰度</button><button data-mode="ink">黑白</button></section>
 <nav>
 <button id="torch" disabled><span class="round"><svg viewBox="0 0 24 24"><path d="M14 2 4 14h7l-1 8 10-13h-7Z"/></svg></span><span id="torchText">补光灯</span></button>
-<button id="filter"><span class="round"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="6"/><circle cx="8" cy="15" r="6"/><circle cx="16" cy="15" r="6"/></svg></span><span id="filterText">滤镜</span></button>
+<button id="filter"><span class="round"><svg viewBox="0 0 24 24"><circle cx="12" cy="7.8" r="5.6"/><circle cx="7.8" cy="15.6" r="5.6"/><circle cx="16.2" cy="15.6" r="5.6"/></svg></span><span id="filterText">滤镜</span></button>
 <button id="auto" class="on"><span class="round"><svg viewBox="0 0 24 24"><path d="M3 8V5q0-2 2-2h3M16 3h3q2 0 2 2v3M3 16v3q0 2 2 2h3M16 21h3q2 0 2-2v-3"/><circle cx="12" cy="12" r="5"/></svg></span><span id="autoText">自动快门</span></button>
 </nav>
 <div id="bottom"><button id="recent" aria-label="查看最近一页" hidden><img alt=""><span id="count"></span></button><button aria-label="拍照" id="shutter" disabled></button></div></footer>
