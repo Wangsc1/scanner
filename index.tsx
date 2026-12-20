@@ -383,7 +383,7 @@ function Scanner() {
     const uncorrected: number[] = []
     async function append(raw: Page, points?: number[][] | null, mode: Mode = source === 'camera' ? defaultScanMode : 'color') {
       if (points === undefined) {
-        try { points = await detectStill(raw.working) } catch { points = null }
+        try { points = await detectStill(raw.working, source === 'album') } catch { points = null }
       }
       let result: Page
       if (points || mode !== 'color') {
@@ -461,14 +461,23 @@ function Scanner() {
     })
   }
 
+  function returnHome() {
+    endComparison()
+    setAllPages(false)
+    setSelectedID(null)
+    setPages([])
+    clearDisplayCache()
+    closeRenderer()
+  }
+
   async function removePage(id: string) {
     const current = store.value
     const position = current.findIndex(p => p.id === id)
     if (position < 0) return
     if (!await Dialog.confirm({ title: `移除第 ${position + 1} 页？`, message: '本页和校对文字将从本次扫描中移除，不影响相册原图。', confirmLabel: '移除', cancelLabel: '取消' })) return
+    if (current.length === 1) return returnHome()
     endComparison()
     const next = current.filter(p => p.id !== id)
-    if (!next.length) { clearDisplayCache(); closeRenderer() }
     if (next.length < 2) setAllPages(false)
     setSelectedID(next[Math.min(position, next.length - 1)]?.id ?? null)
     setPages(next)
@@ -554,7 +563,10 @@ function Scanner() {
 
   async function close() {
     if (lock.current) return
-    if (!count || await Dialog.confirm({ title: '结束本次扫描？', message: '本次扫描不会自动存档。请先保存 PDF 或复制需要的文字。', confirmLabel: '结束', cancelLabel: '返回' })) dismiss()
+    if (!store.value.length) return dismiss()
+    await run(async () => {
+      if (await Dialog.confirm({ title: '结束本次扫描？', message: '结束后将清空本次扫描并回到首页。请先保存 PDF 或复制需要的文字。', confirmLabel: '结束', cancelLabel: '返回' })) returnHome()
+    })
   }
 
   return <NavigationStack tint={ink}>

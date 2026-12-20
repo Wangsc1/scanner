@@ -176,23 +176,145 @@ function documentEdges(input,w,h){
  if(!p.every(([x,y],i)=>{const [a,b]=p[(i+1)%4],[u,v]=p[(i+2)%4];return (a-x)*(v-b)-(b-y)*(u-a)>.20}))return null;
  return printedFrame(luma,w,h,p.map(([x,y])=>[x*(w-1),y*(h-1)]))?null:p;
 }
-function locateDocument(input){
+function locateDocument(input,align=false){
  const w=input.naturalWidth||input.width,h=input.naturalHeight||input.height;
  const scale=Math.min(1,640/Math.max(w,h)),canvas=document.createElement('canvas');
  const W=canvas.width=Math.round(w*scale),H=canvas.height=Math.round(h*scale);
  if(Math.min(W,H)<100)return null;
  const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(input,0,0,W,H);
  const pixels=ctx.getImageData(0,0,W,H).data;
- return paperCorners(pixels,W,H)??documentEdges(pixels,W,H);
+ const paper=paperCorners(pixels,W,H)??documentEdges(pixels,W,H);
+ return align?alignContent(pixels,W,H,paper):paper;
+}
+`
+
+const alignment = `
+// Use printed lines for direction only. Never use a table's bounds as paper edges.
+function alignContent(input,w,h,paper){
+ const gray=new Uint8Array(w*h);
+ for(let k=0,i=0;k<gray.length;k++,i+=4)gray[k]=(77*input[i]+150*input[i+1]+29*input[i+2])>>8;
+ const corners=paper??[[0,0],[1,0],[1,1],[0,1]];
+ function direction(vertical){
+  const width=vertical?h:w,height=vertical?w:h,step=vertical?1:w;
+  const xs=[],ys=[];
+  for(let x=3;x<width-3;x+=2){
+   for(let y=4;y<height-4;y++){
+    const i=vertical?x*w+y:y*w+x,v=gray[i];
+    if(v>gray[i-step]||v>=gray[i+step]||Math.min(gray[i-3*step],gray[i+3*step])-v<16)continue;
+    const l=gray[i-step]-v,r=gray[i+step]-v;
+    xs.push(x-(width-1)/2);ys.push(y+.5*(l-r)/(l+r));
+   }
+  }
+  if(xs.length<width*.35||xs.length>width*height*.045)return null;
+  const peaks=[],votes=new Uint16Array(height);
+  for(let n=-Math.ceil(width*.16);n<=width*.16;n++){
+   const slope=n/width;
+   votes.fill(0);
+   for(let k=0;k<xs.length;k++){
+    const y=Math.round(ys[k]-slope*xs[k]);
+    if(y>=0&&y<height)votes[y]++;
+   }
+   for(let y=3;y<height-3;y++)if(votes[y]>width*.088&&votes[y]>=votes[y-1]&&votes[y]>votes[y+1])peaks.push({slope,y,count:votes[y]});
+  }
+  peaks.sort((a,b)=>b.count-a.count);
+  const lines=[];
+  for(const peak of peaks.slice(0,160)){
+   let m=peak.slope,c=peak.y;
+   if(lines.some(l=>Math.abs(l.c-c)<4))continue;
+   let count,sxx,sx;
+   for(const tolerance of [1.6,1]){
+    let sy=0,sxy=0;count=sxx=sx=0;
+    for(let k=0;k<xs.length;k++){
+     const x=xs[k],y=ys[k];if(Math.abs(y-c-m*x)>tolerance)continue;
+     count++;sx+=x;sy+=y;sxx+=x*x;sxy+=x*y;
+    }
+    if(count<width*.116||count*sxx-sx*sx<=0)break;
+    m=(count*sxy-sx*sy)/(count*sxx-sx*sx);c=(sy-m*sx)/count;
+   }
+   if(count<width*.116)continue;
+   const spread=sxx-sx*sx/count;
+   if(spread>count*(width*.074)**2)lines.push({m,c,weight:spread});
+   if(lines.length>=48)break;
+  }
+  // In perspective, the slope changes gradually from one side of the sheet to the other.
+  let best=[];
+  for(const a of lines)for(const b of lines){
+   if(b.c-a.c<height*.22)continue;
+   const g=(b.m-a.m)/(b.c-a.c);if(Math.abs(g*height)>.16)continue;
+   const group=lines.filter(l=>Math.abs(l.m-a.m-g*(l.c-a.c))<.008);
+   if(group.length>best.length)best=group;
+  }
+  if(best.length<3||best.length<lines.length*.6)return null;
+  const weight=best.reduce((s,l)=>s+l.weight,0);
+  const mean=key=>best.reduce((s,l)=>s+l[key]*l.weight,0)/weight;
+  const c=mean('c'),m=mean('m');
+  let top=0,bottom=0;
+  for(const l of best){top+=l.weight*(l.c-c)*(l.m-m);bottom+=l.weight*(l.c-c)**2}
+  const slope=top/bottom;
+  return {a:(m-slope*c)*(width-1)/(height-1),b:slope*(width-1),count:best.length};
+ }
+ const across=direction(false),down=direction(true);
+ const grid=across&&down&&across.count+down.count>=8;
+ if(!grid&&!paper)return null;
+ function boundary(i){
+  const vert=i%2,side=i===1||i===2?1:0,sign=side?-1:1;
+  const start=corners[i],end=corners[(i+1)%4];
+  const observed=paper&&start[1-vert]!==side&&end[1-vert]!==side;
+  if(Math.abs(end[vert]-start[vert])<.2)return null;
+  const original=(end[1-vert]-start[1-vert])/(end[vert]-start[vert]);
+  const old=[original,start[1-vert]-original*start[vert]];
+  const model=vert?down:across;
+  const reliable=grid||(paper&&model&&model.count>=6);
+  if(!reliable&&!observed)return old;
+  const {a,b}=reliable?model:{a:original,b:0};
+  const offsets=[start,end].map(p=>{
+   const u=p[vert]-.5;return (p[1-vert]-a*u)/(1+b*u);
+  });
+  const delta=Math.abs(offsets[0]-offsets[1]);
+  if(!Number.isFinite(delta)||delta>.052)return old;
+  const c=(side?Math.min(...offsets):Math.max(...offsets))+sign*(observed ? .006 : 0);
+  const m=a+b*c,bias=c-m*.5;
+  // Reject an inset through distinct ink or a colored mark inside the paper margin.
+  const span=(vert?h:w)-1,depth=(vert?w:h)-1;
+  let hits=0;
+  for(let u=2;u<span-2;u++){
+   const t=Math.min(start[vert],end[vert])+u/span*Math.abs(end[vert]-start[vert]);
+   if(t*span<3||t*span>span-3)continue;
+   const from=(old[0]*t+old[1])*depth,to=(m*t+bias)*depth;
+   if((to-from)*sign<.5)continue;
+   for(let v=from+sign;sign*(to-v)>=-1;v+=sign){
+    const k=vert?Math.round(t*span)*w+Math.round(v):Math.round(v)*w+Math.round(t*span);
+    const along=vert?3*w:3,inside=sign*(vert?3:3*w);
+    if(Math.min(gray[k-along],gray[k+along])-gray[k]>26||
+       (Math.abs(v-from)>=3&&Math.min(gray[k-inside],gray[k+inside])-gray[k]>26)||
+       Math.max(input[4*k],input[4*k+1],input[4*k+2])-Math.min(input[4*k],input[4*k+1],input[4*k+2])>72){
+     if(++hits>=2)return old;
+     break;
+    }
+   }
+  }
+  return [m,bias];
+ }
+ const edges=[0,1,2,3].map(boundary);
+ if(edges.some(e=>!e))return paper;
+ const [top,right,bottom,left]=edges;
+ function cross([m,c],[a,b]){
+  const x=(a*c+b)/(1-a*m);return [x,m*x+c];
+ }
+ const result=[cross(top,left),cross(top,right),cross(bottom,right),cross(bottom,left)];
+ if(result.some(([x,y],i)=>!Number.isFinite(x+y)||x<-.001||y<-.001||x>1.001||y>1.001||Math.hypot(x-corners[i][0],y-corners[i][1])>.065))return paper;
+ if(result.every(([x,y],i)=>Math.hypot(x-corners[i][0],y-corners[i][1])<.002))return paper;
+ return result.map(p=>p.map(x=>Math.max(0,Math.min(1,x))));
 }
 `
 
 const detected = new WeakMap<Data, Promise<number[][] | null>>()
 
-export function detectStill(source: Data) {
+export function detectStill(source: Data, align = true) {
+  if (!align) return findEdges(source, false)
   const previous = detected.get(source)
   if (previous) return previous
-  const pending = findEdges(source).catch(error => {
+  const pending = findEdges(source, align).catch(error => {
     detected.delete(source)
     throw error
   })
@@ -200,12 +322,12 @@ export function detectStill(source: Data) {
   return pending
 }
 
-async function findEdges(source: Data): Promise<number[][] | null> {
+async function findEdges(source: Data, align: boolean): Promise<number[][] | null> {
   const web = new WebViewController({ ephemeral: true })
   try {
     await web.loadHTML(`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:">`)
-    return await web.callAsyncJavaScript<number[][] | null>(`${detector}
+    return await web.callAsyncJavaScript<number[][] | null>(`${detector}${align ? alignment : ''}
       const img=new Image();img.src='data:image/jpeg;base64,'+base64;await img.decode();
-      return locateDocument(img)`, { base64: source.toBase64String() })
+      return locateDocument(img,${align})`, { base64: source.toBase64String() })
   } finally { web.dispose() }
 }
