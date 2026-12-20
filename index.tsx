@@ -690,7 +690,10 @@ function Scanner() {
     })
   }
 
-  function content(previewHeight: number) {
+  function content(previewHeight: number, width: number) {
+    const inset = page ? 9 : 14
+    const barWidth = Math.max(0, width - inset * 2)
+    const centerWidth = Math.max(0, barWidth - pageActionFrame.width * 2)
     const adjusting = hasStrength(page?.edits?.mode) || page?.edits?.mode === 'erase'
     const navHeight = adjusting && count > 1 ? 24 : 36
     const navigation = <HStack spacing={3}>
@@ -704,7 +707,7 @@ function Scanner() {
       </Button> : null}
     </HStack>
     return (
-      <VStack padding={{ horizontal: page ? 9 : 14, top: page ? 6 : Math.max(16, Math.min(128, (Device.screen.height - 480) * 0.28)), bottom: page ? 6 : 18 }} spacing={page ? 6 : 12}>
+      <VStack padding={{ horizontal: inset, top: page ? 6 : Math.max(16, Math.min(128, (Device.screen.height - 480) * 0.28)), bottom: page ? 6 : 18 }} spacing={page ? 6 : 12}>
         {!page ? <VStack padding={20} spacing={24} background={<RoundedRectangle cornerRadius={22} fill={card} stroke={cardStroke} shadow={cardShadow} />}>
           <VStack spacing={16} padding={{ top: 12, bottom: 2 }} frame={{ maxWidth: 'infinity' }}>
             <SVG code={scannerMark} resizable frame={{ width: 240, height: 164 }} />
@@ -768,16 +771,15 @@ function Scanner() {
               </VStack>)}
             </LazyHStack>
           </ScrollView>
-          <HStack spacing={0}>
+          <HStack spacing={0} frame={{ width: barWidth, height: pageActionFrame.height }}>
             <Button buttonStyle="plain" action={() => run(() => removePage(page.id))}>
-              <VStack frame={pageActionFrame} contentShape={{ type: 'rect' }}>
+              <VStack frame={{ ...pageActionFrame, alignment: 'leading' }} contentShape={{ type: 'rect' }}>
                 <Image systemName="trash" font={16} frame={pageIconFrame} foregroundStyle="primary"
                   accessibilityLabel="删除当前页" background={<Circle fill={tile} />} />
               </VStack>
             </Button>
-            {adjusting ? null : <Spacer />}
-            {adjusting ? <HStack spacing={8} frame={{ maxWidth: 'infinity', height: 44 }}>
-              {count === 1 ? navigation : null}
+            <HStack spacing={8} frame={{ width: centerWidth, height: pageActionFrame.height }}>
+              {!adjusting || count === 1 ? navigation : null}
               {page.edits?.mode === 'erase'
                 ? <Button buttonStyle="plain" action={() => run(() => startCrop(true))}>
                   <VStack frame={pageActionFrame} contentShape={{ type: 'rect' }}>
@@ -785,15 +787,14 @@ function Scanner() {
                       accessibilityLabel="手动擦除" background={<Circle fill={tile} />} />
                   </VStack>
                 </Button>
-                : <FilterStrength key={`${page.id}:${page.edits?.mode}`} page={page} choose={filter} busy={busy} />}
-            </HStack> : navigation}
-            {adjusting ? null : <Spacer />}
-            {directTouch ? <VStack frame={pageActionFrame} contentShape={{ type: 'rect' }}
+                : adjusting ? <FilterStrength key={`${page.id}:${page.edits?.mode}`} page={page} choose={filter} busy={busy} /> : null}
+            </HStack>
+            {directTouch ? <VStack frame={{ ...pageActionFrame, alignment: 'trailing' }} contentShape={{ type: 'rect' }}
               onTouchGesture={{ enabled: !!page.comparison, onEvent: compareTouch }}>
               {compareLabel}
             </VStack> : <Button buttonStyle="plain" disabled={!page.comparison} action={() => {
               if (!lock.current) setComparing(comparing === page.id ? null : page.id)
-            }}><VStack frame={pageActionFrame} contentShape={{ type: 'rect' }}>{compareLabel}</VStack></Button>}
+            }}><VStack frame={{ ...pageActionFrame, alignment: 'trailing' }} contentShape={{ type: 'rect' }}>{compareLabel}</VStack></Button>}
           </HStack>
         </VStack> : null}
         {page ? <VStack spacing={7} padding={{ horizontal: 10, vertical: 8 }} background={<RoundedRectangle cornerRadius={18} fill={card} stroke={cardStroke} shadow={cardShadow} />}>
@@ -858,7 +859,7 @@ function Scanner() {
         ...(page ? { primaryAction: <Button tint={ink} action={() => run(() => exportPDF(store.value, 'share'))}><Image foregroundStyle={ink} systemName="square.and.arrow.up" /></Button> } : {})
       }} background={canvas} tint={ink}>
       {({ size }: { size: Size }) => <ScrollView>
-        {content(imageAreaHeight(size.height, count > 1))}
+        {content(imageAreaHeight(size.height, count > 1), size.width)}
       </ScrollView>}
     </GeometryReader>
   </NavigationStack>
