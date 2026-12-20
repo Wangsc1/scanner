@@ -417,12 +417,12 @@ function Scanner() {
     setComparing((tap ? !held.wasOn : held.wasOn) ? held.id : null)
   }
 
-  const compareLabel = page ? <HStack spacing={3} frame={{ width: 56, height: 30 }}
-    background={<RoundedRectangle cornerRadius={15} fill={comparing === page.id ? actionFill : tile} />}
-    foregroundStyle={comparing === page.id ? 'white' : page.comparison ? 'primary' : 'secondary'}>
-    <Image systemName="rectangle.lefthalf.filled" font={12} />
-    <Text font={12} fontWeight="medium" lineLimit={1}>{!page.comparison ? '原图' : comparing === page.id ? '返回' : '对比'}</Text>
-  </HStack> : null
+  const pageActionFrame = { width: 70, height: 44 }
+  const pageIconFrame = { width: 32, height: 32 }
+  const compareLabel = page ? <Image systemName="rectangle.lefthalf.filled" font={16} frame={pageIconFrame}
+    accessibilityLabel={!page.comparison ? '原图' : comparing === page.id ? '返回编辑效果' : '对比原图'}
+    background={<Circle fill={comparing === page.id ? actionFill : tile} />}
+    foregroundStyle={comparing === page.id ? 'white' : page.comparison ? 'primary' : 'secondary'} /> : null
 
   const [allPages, setAllPages] = useState(false)
   const viewer = useMainImage(page, comparing === page?.id)
@@ -685,12 +685,6 @@ function Scanner() {
                       {gestures ? <Rectangle fill="clear" frame={frame} contentShape={{ type: 'rect' }}
                         onTapGesture={gestures.onTapGesture} onDragGesture={gestures.onDragGesture}
                         simultaneousGesture={gestures.simultaneousGesture} /> : null}
-                      <Button buttonStyle="plain" action={() => run(() => removePage(item.id))}>
-                        <VStack frame={{ width: 44, height: 44 }} contentShape={{ type: 'rect' }}>
-                          <Image systemName="trash" font={16} foregroundStyle="white" frame={{ width: 30, height: 30 }}
-                            background={<Circle fill="black" opacity={0.58} />} />
-                        </VStack>
-                      </Button>
                     </ZStack>
                   </VStack>
                 }}</GeometryReader>
@@ -698,7 +692,12 @@ function Scanner() {
             </LazyHStack>
           </ScrollView>
           <HStack spacing={0}>
-            <Text frame={{ width: 70 }}>{''}</Text>
+            <Button buttonStyle="plain" action={() => run(() => removePage(page.id))}>
+              <VStack frame={pageActionFrame} contentShape={{ type: 'rect' }}>
+                <Image systemName="trash" font={16} frame={pageIconFrame} foregroundStyle="primary"
+                  accessibilityLabel="删除当前页" background={<Circle fill={tile} />} />
+              </VStack>
+            </Button>
             <Spacer />
             <HStack spacing={3}>
               {count > 1 ? <Button buttonStyle="plain" disabled={index === 0} action={() => select(pages[index - 1]?.id)}>
@@ -711,12 +710,12 @@ function Scanner() {
               </Button> : null}
             </HStack>
             <Spacer />
-            {directTouch ? <VStack frame={{ width: 70, height: 44 }}
+            {directTouch ? <VStack frame={pageActionFrame} contentShape={{ type: 'rect' }}
               onTouchGesture={{ enabled: !!page.comparison, onEvent: compareTouch }}>
               {compareLabel}
             </VStack> : <Button buttonStyle="plain" disabled={!page.comparison} action={() => {
               if (!lock.current) setComparing(comparing === page.id ? null : page.id)
-            }}><VStack frame={{ width: 70, height: 44 }} contentShape={{ type: 'rect' }}>{compareLabel}</VStack></Button>}
+            }}><VStack frame={pageActionFrame} contentShape={{ type: 'rect' }}>{compareLabel}</VStack></Button>}
           </HStack>
         </VStack> : null}
         {page ? <VStack spacing={7} padding={{ horizontal: 10, vertical: 8 }} background={<RoundedRectangle cornerRadius={18} fill={card} stroke={cardStroke} shadow={cardShadow} />}>
