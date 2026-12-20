@@ -193,14 +193,14 @@ function FilterStrip({ page, choose }: { page: Page, choose: (mode: Mode, streng
   }, [page.id, page.edits?.turns, page.edits?.points, page.edits?.strokes, strength])
 
   return <VStack spacing={6}>
-    <ScrollView axes="horizontal" scrollIndicator="hidden" frame={{ height: 80 }}>
-      <HStack spacing={10}>
+    <ScrollView axes="horizontal" scrollIndicator="hidden" frame={{ height: 62 }}>
+      <HStack spacing={8}>
         {modes.map((mode, i) => <Button key={mode} buttonStyle="plain" action={() => choose(mode)}>
-          <VStack spacing={4} padding={{ vertical: 6 }} frame={{ width: 74 }}
-            background={<RoundedRectangle cornerRadius={12} fill={selected === mode ? actionFill : tile} />}>
-            {images[i] ? <Image image={images[i]!} resizable scaleToFit frame={{ width: 66, height: 44 }} />
-              : <Image systemName="photo" foregroundStyle={selected === mode ? 'white' : 'secondary'} frame={{ height: 44 }} />}
-            <Text font={12} fontWeight={selected === mode ? 'semibold' : 'regular'} foregroundStyle={selected === mode ? 'white' : 'primary'}>{filterTitles[mode]}</Text>
+          <VStack spacing={3} padding={{ vertical: 4 }} frame={{ width: 62 }}
+            background={<RoundedRectangle cornerRadius={10} fill={selected === mode ? actionFill : tile} />}>
+            {images[i] ? <Image image={images[i]!} resizable scaleToFit frame={{ width: 54, height: 35 }} />
+              : <Image systemName="photo" foregroundStyle={selected === mode ? 'white' : 'secondary'} frame={{ height: 35 }} />}
+            <Text font={11} lineLimit={1} fontWeight={selected === mode ? 'semibold' : 'regular'} foregroundStyle={selected === mode ? 'white' : 'primary'}>{filterTitles[mode]}</Text>
           </VStack>
         </Button>)}
       </HStack>
@@ -235,7 +235,7 @@ function CropSheet({ web, commit }: { web: WebViewController, commit: (edits: Ed
   </NavigationStack>
 }
 
-const previewHeight = Math.max(352, Math.min(500, Device.screen.height - 462))
+const previewHeight = Math.max(368, Math.min(552, Device.screen.height - 410))
 
 type OrderRow = { id: string, initial: number }
 
@@ -506,7 +506,7 @@ function Scanner() {
         cancellationAction: <Button tint={ink} action={close}><Image foregroundStyle={ink} systemName="xmark" /></Button>,
         ...(page ? { primaryAction: <Button tint={ink} action={() => run(() => exportPDF(store.value, 'share'))}><Image foregroundStyle={ink} systemName="square.and.arrow.up" /></Button> } : {})
       }} background={canvas} tint={ink}>
-      <VStack padding={{ horizontal: 14, top: page ? 10 : 42, bottom: page ? 10 : 18 }} spacing={12}>
+      <VStack padding={{ horizontal: page ? 9 : 14, top: page ? 8 : 42, bottom: page ? 8 : 18 }} spacing={page ? 8 : 12}>
         {!page ? <VStack padding={20} spacing={26} background={<RoundedRectangle cornerRadius={24} fill={card} />}>
           <VStack spacing={20} padding={{ top: 20, bottom: 8 }} frame={{ maxWidth: 'infinity' }}>
             <SVG code={scannerMark} resizable frame={{ width: 164, height: 144 }} />
@@ -536,7 +536,7 @@ function Scanner() {
             }}</GeometryReader>
           </VStack>
         </VStack> : null}
-        {page ? <VStack padding={{ horizontal: 6, vertical: 10 }} spacing={6} background={<RoundedRectangle cornerRadius={22} fill={card} />}>
+        {page ? <VStack padding={{ horizontal: 4, vertical: 8 }} spacing={4} background={<RoundedRectangle cornerRadius={22} fill={card} />}>
           <ScrollView axes="horizontal" scrollIndicator="hidden" scrollTargetBehavior="paging"
             scrollPosition={{ value: page.id, anchor: 'center', onChanged: select }}
             frame={{ height: previewHeight }}>
@@ -585,7 +585,7 @@ function Scanner() {
             }}><VStack frame={{ width: 70, height: 44 }} contentShape={{ type: 'rect' }}>{compareLabel}</VStack></Button>}
           </HStack>
         </VStack> : null}
-        {page ? <VStack spacing={10} padding={{ horizontal: 12, vertical: 12 }} background={<RoundedRectangle cornerRadius={22} fill={card} />}>
+        {page ? <VStack spacing={7} padding={{ horizontal: 10, vertical: 8 }} background={<RoundedRectangle cornerRadius={22} fill={card} />}>
           {count > 1 || page.edits?.mode === 'erase' ? <HStack>
             {page.edits?.mode === 'erase' ? <Button title="手动擦除" systemImage="eraser" buttonStyle="borderless" action={() => run(() => startCrop(true))} /> : null}
             <Spacer />
@@ -598,36 +598,36 @@ function Scanner() {
           </HStack> : null}
           <FilterStrip key={page.id} page={page} choose={filter} />
           <Divider />
-          <VStack frame={{ height: 54 }}>
+          <VStack frame={{ height: 46 }}>
             <GeometryReader>{({ size }: { size: Size }) => {
-              const frame = { width: Math.max(0, size.width / 5), height: 54, alignment: 'center' as const }
-              const toolFont = frame.width < 60 ? 11 : 12
+              const frame = { width: Math.max(0, size.width / 5), height: 46, alignment: 'center' as const }
+              const toolFont = 11
               return <HStack spacing={0} tint={ink}>
-                <Menu frame={frame} tint={ink} foregroundStyle={ink} label={<VStack spacing={6} frame={frame} foregroundStyle={ink} contentShape={{ type: 'rect' }}>
-                  <Image systemName="photo.on.rectangle" font={20} frame={{ height: 24 }} />
+                <Menu frame={frame} tint={ink} foregroundStyle={ink} label={<VStack spacing={4} frame={frame} foregroundStyle={ink} contentShape={{ type: 'rect' }}>
+                  <Image systemName="photo.on.rectangle" font={17} frame={{ height: 20 }} />
                   <Text font={toolFont} fontWeight="medium" lineLimit={1}>继续导入</Text>
                 </VStack>}>
                   <Button title="继续拍照" tint={ink} foregroundStyle={ink} systemImage="camera" action={() => run(() => add('camera'))} />
                   <Button title="导入图片" tint={ink} foregroundStyle={ink} systemImage="photo.on.rectangle" action={() => run(() => add('album'))} />
                 </Menu>
                 <Button buttonStyle="plain" frame={frame} action={() => run(() => apply(modified(page.edits, 'rotate')))}>
-                  <VStack spacing={6} frame={frame} contentShape={{ type: 'rect' }}>
-                    <Image systemName="rotate.right" font={20} frame={{ height: 24 }} /><Text font={toolFont} fontWeight="medium" lineLimit={1}>旋转 90°</Text>
+                  <VStack spacing={4} frame={frame} contentShape={{ type: 'rect' }}>
+                    <Image systemName="rotate.right" font={17} frame={{ height: 20 }} /><Text font={toolFont} fontWeight="medium" lineLimit={1}>旋转 90°</Text>
                   </VStack>
                 </Button>
                 <Button buttonStyle="plain" frame={frame} action={() => run(startCrop)}>
-                  <VStack spacing={6} frame={frame} contentShape={{ type: 'rect' }}>
-                    <Image systemName="crop" font={20} frame={{ height: 24 }} /><Text font={toolFont} fontWeight="medium" lineLimit={1}>四角校正</Text>
+                  <VStack spacing={4} frame={frame} contentShape={{ type: 'rect' }}>
+                    <Image systemName="crop" font={17} frame={{ height: 20 }} /><Text font={toolFont} fontWeight="medium" lineLimit={1}>四角校正</Text>
                   </VStack>
                 </Button>
                 <Button buttonStyle="plain" frame={frame} disabled={!page.edits} action={() => run(() => apply())}>
-                  <VStack spacing={6} frame={frame} contentShape={{ type: 'rect' }}>
-                    <Image systemName="arrow.uturn.backward" font={20} frame={{ height: 24 }} /><Text font={toolFont} fontWeight="medium" lineLimit={1}>还原原图</Text>
+                  <VStack spacing={4} frame={frame} contentShape={{ type: 'rect' }}>
+                    <Image systemName="arrow.uturn.backward" font={17} frame={{ height: 20 }} /><Text font={toolFont} fontWeight="medium" lineLimit={1}>还原原图</Text>
                   </VStack>
                 </Button>
                 <Button buttonStyle="plain" frame={frame} action={() => run(showText)}>
-                  <VStack spacing={6} frame={frame} contentShape={{ type: 'rect' }}>
-                    <Image systemName="text.viewfinder" foregroundStyle={ink} font={20} frame={{ height: 24 }} /><Text font={toolFont} fontWeight="medium" lineLimit={1}>文字识别</Text>
+                  <VStack spacing={4} frame={frame} contentShape={{ type: 'rect' }}>
+                    <Image systemName="text.viewfinder" foregroundStyle={ink} font={17} frame={{ height: 20 }} /><Text font={toolFont} fontWeight="medium" lineLimit={1}>文字识别</Text>
                   </VStack>
                 </Button>
               </HStack>
