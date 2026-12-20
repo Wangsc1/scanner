@@ -1,6 +1,9 @@
 import type { Edits } from './editor'
 
+let nextID = 0
+
 export type Page = {
+  id: string
   original: Data
   edits?: Edits
   jpeg: Data
@@ -33,7 +36,7 @@ export async function scan(image: UIImage): Promise<Page> {
   const jpeg = (normalized ?? image).toJPEGData(0.9)
   const preview = (normalized ?? image).preparingThumbnail({ width: 540, height: 540 })
   if (!jpeg || !preview) throw new Error('无法转换照片，请换一张试试。')
-  const page: Page = { original: jpeg, jpeg, preview, text: '', status: 'failed' }
+  const page: Page = { id: String(++nextID), original: jpeg, jpeg, preview, text: '', status: 'failed' }
   try { return await recognize(page) } catch { return page }
 }
 
