@@ -382,7 +382,7 @@ function Scanner() {
     const next = [...pages]
     const uncorrected: number[] = []
     async function append(raw: Page, points?: number[][] | null, mode: Mode = source === 'camera' ? defaultScanMode : 'color') {
-      if (source === 'camera' && points === undefined) {
+      if (points === undefined) {
         try { points = await detectStill(raw.working) } catch { points = null }
       }
       let result: Page

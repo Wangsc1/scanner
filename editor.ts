@@ -195,14 +195,16 @@ function documentColor(d,w,h){
    const b=d[i+2]*255/Math.max(92,row[left*3+2]*(1-fx)+row[right*3+2]*fx);
    const lum=.299*r+.587*g+.114*b;
    const chroma=Math.max(r,g,b)-Math.min(r,g,b);
-   const neutral=clamp((40-chroma)/22,1);
-   const flat=Math.abs(l-near)<3.5&&Math.abs(l-far)<5;
-   if(flat&&lum>=242&&chroma<26){d[i]=d[i+1]=d[i+2]=255;continue}
    const darkness=Math.max(0,255-lum);
-   const stroke=clamp((darkness-9)/33,1)*neutral;
-   const contrast=1.16+.42*stroke;
-   const factor=1.1*(1-neutral*clamp((lum-198)/36,1));
-   const base=255-darkness*contrast+detail+clamp((lum-232)/17,1)*6;
+   // Separate paper and ink after local white balance. Keep a soft ramp for fine strokes.
+   const neutral=clamp((46-chroma)/24,1);
+   const edge=Math.max(0,near-l,far-l);
+   const floor=clamp(21-edge*2,16);
+   const coverage=clamp((darkness-detail-floor)/(98-floor),1);
+   const ink=255*(1-coverage);
+   if(neutral===1){d[i]=d[i+1]=d[i+2]=ink;continue}
+   const color=255-darkness*1.16+detail+clamp((lum-232)/17,1)*6;
+   const base=ink*neutral+color*(1-neutral),factor=1.1*(1-neutral);
    d[i]=base+(r-lum)*factor;d[i+1]=base+(g-lum)*factor;d[i+2]=base+(b-lum)*factor;
   }
  }
