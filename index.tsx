@@ -1,6 +1,6 @@
 import {
   Button, Circle, Divider, Form, GeometryReader, HStack, Image, MagnifyGesture, Navigation, NavigationStack, Script, Section,
-  LazyHGrid, LazyHStack, ReorderableForEach, RoundedRectangle, ScrollView, Slider, Spacer, SVG, Text, TextField,
+  LazyVGrid, LazyHStack, ReorderableForEach, RoundedRectangle, ScrollView, Slider, Spacer, SVG, Text, TextField,
   VStack, WebView, ZStack, modifiers, useEffect, useObservable, useRef, useState
 } from 'scripting'
 import { applyEdit, copyText, exportPDF, picture, preparePage, recognize } from './scan'
@@ -234,6 +234,50 @@ function CropSheet({ web, commit }: { web: WebViewController, commit: (edits: Ed
   </NavigationStack>
 }
 
+const previewHeight = 352
+
+type OrderRow = { id: string, initial: number }
+
+function PageOrder({ pages, selected, onSave }: { pages: Page[], selected: string, onSave: (pages: Page[]) => void }) {
+  const dismiss = Navigation.useDismiss()
+  const rows = useObservable<OrderRow[]>(() => pages.map((p, initial) => ({ id: p.id, initial })))
+  const active = useObservable<OrderRow | null>(null)
+
+  function move(indices: number[], offset: number) {
+    const current = rows.value
+    const from = new Set(indices)
+    if (!from.size || from.size !== indices.length || !Number.isInteger(offset)
+      || offset < 0 || offset > current.length || indices.some(i => !Number.isInteger(i) || !current[i])) return
+    const next = current.filter((_, i) => !from.has(i))
+    next.splice(offset, 0, ...indices.map(i => current[i]))
+    rows.setValue(next)
+  }
+
+  function save() {
+    onSave(rows.value.map(row => pages[row.initial]))
+    dismiss()
+  }
+
+  return <NavigationStack tint={accent}>
+    <ScrollView navigationTitle="调整顺序" navigationBarTitleDisplayMode="inline" background={canvas}
+      toolbar={{
+        cancellationAction: <Button action={() => dismiss()}><Image systemName="xmark" /></Button>,
+        confirmationAction: <Button title="完成" action={save} />
+      }}>
+      <LazyVGrid columns={[{ size: { type: 'flexible' } }]} spacing={8} padding={16}>
+        <ReorderableForEach active={active} data={rows.value} onMove={move}
+          builder={(row: OrderRow) => <HStack key={row.id} spacing={12} padding={16}
+            background={<RoundedRectangle cornerRadius={14} fill={row.id === selected ? softFill : card} />}>
+            <Image systemName="doc.text" foregroundStyle={accent} />
+            <Text monospacedDigit>{`第 ${row.initial + 1} 页`}</Text>
+            <Spacer />
+            <Image systemName="line.3.horizontal" foregroundStyle="secondary" />
+          </HStack>} />
+      </LazyVGrid>
+    </ScrollView>
+  </NavigationStack>
+}
+
 type CompareTouch = {
   phase: 'began' | 'moved' | 'ended' | 'cancelled'
   touchId: string
@@ -254,7 +298,6 @@ function Scanner() {
   const index = Math.max(0, pages.findIndex(p => p.id === selectedID))
   const page = pages[index]
   const count = pages.length
-  const active = useObservable<{ id: string } | null>(null)
 
   const [comparing, setComparing] = useState<string | null>(null)
   const press = useRef<{ id: string, finger: string, start: number, wasOn: boolean } | null>(null)
@@ -346,20 +389,19 @@ function Scanner() {
   }
 
   function select(id: string | number | null) {
-    if (typeof id !== 'string' || active.value || !store.value.some(p => p.id === id)) return
+    if (typeof id !== 'string' || lock.current || !store.value.some(p => p.id === id)) return
     if (id === selectedID) return
     endComparison()
     setSelectedID(id)
   }
 
-  function move(indices: number[], offset: number) {
-    const current = store.value
-    const from = new Set(indices)
-    if (lock.current || !from.size || from.size !== indices.length || !Number.isInteger(offset)
-      || offset < 0 || offset > current.length || indices.some(i => !Number.isInteger(i) || !current[i])) return
-    const next = current.filter((_, i) => !from.has(i))
-    next.splice(offset, 0, ...indices.map(i => current[i]))
-    setPages(next)
+  async function orderPages() {
+    if (count < 2) return
+    endComparison()
+    await Navigation.present({
+      element: <PageOrder pages={pages} selected={page.id} onSave={setPages} />,
+      modalPresentationStyle: 'pageSheet'
+    })
   }
 
   async function removePage(id: string) {
@@ -468,27 +510,34 @@ function Scanner() {
             <SVG code={scannerMark} resizable frame={{ width: 164, height: 144 }} />
             <Text font={21} fontWeight="semibold">扫描纸质文件</Text>
           </VStack> : null}
-          <HStack spacing={10}>
-            <Button buttonStyle="plain" action={() => run(() => add('camera'))}>
-              <Text font={16} fontWeight="semibold" foregroundStyle="white"
-                frame={{ maxWidth: 'infinity', height: 46, alignment: 'center' }}
-                background={<RoundedRectangle cornerRadius={15} fill={actionFill} />}>{count ? '继续拍照' : '拍照扫描'}</Text>
-            </Button>
-            <Button buttonStyle="plain" action={() => run(() => add('album'))}>
-              <HStack spacing={6} frame={{ maxWidth: 'infinity', height: 46, alignment: 'center' }}
-                foregroundStyle={accent} background={<RoundedRectangle cornerRadius={15} fill={softFill} />}>
-                <Image systemName="photo.on.rectangle" font={16} />
-                <Text font={16} fontWeight="medium">导入图片</Text>
+          <VStack frame={{ height: 46 }}>
+            <GeometryReader>{({ size }: { size: Size }) => {
+              const width = Math.max(0, (size.width - 10) / 2)
+              const compact = width < 140
+              const frame = { width, height: 46, alignment: 'center' as const }
+              return <HStack spacing={10}>
+                <Button buttonStyle="plain" frame={frame} action={() => run(() => add('camera'))}>
+                  <Text font={compact ? 15 : 16} fontWeight="semibold" foregroundStyle="white" lineLimit={1}
+                    frame={frame} contentShape={{ type: 'rect' }}
+                    background={<RoundedRectangle cornerRadius={15} fill={actionFill} />}>{count ? '继续拍照' : '拍照扫描'}</Text>
+                </Button>
+                <Button buttonStyle="plain" frame={frame} action={() => run(() => add('album'))}>
+                  <HStack spacing={6} frame={frame} contentShape={{ type: 'rect' }}
+                    foregroundStyle={accent} background={<RoundedRectangle cornerRadius={15} fill={softFill} />}>
+                    <Image systemName="photo.on.rectangle" font={compact ? 14 : 16} />
+                    <Text font={compact ? 15 : 16} fontWeight="medium" lineLimit={1}>导入图片</Text>
+                  </HStack>
+                </Button>
               </HStack>
-            </Button>
-          </HStack>
+            }}</GeometryReader>
+          </VStack>
         </VStack>
-        {page ? <VStack padding={{ horizontal: 12, vertical: 14 }} spacing={8} background={<RoundedRectangle cornerRadius={22} fill={card} />}>
+        {page ? <VStack padding={{ horizontal: 8, vertical: 14 }} spacing={8} background={<RoundedRectangle cornerRadius={22} fill={card} />}>
           <ScrollView axes="horizontal" scrollIndicator="hidden" scrollTargetBehavior="paging"
             scrollPosition={{ value: page.id, anchor: 'center', onChanged: select }}
-            frame={{ height: 280 }}>
+            frame={{ height: previewHeight }}>
             <LazyHStack spacing={0} scrollTargetLayout>
-              {pages.map(item => <VStack key={item.id} spacing={0} frame={{ height: 280 }}
+              {pages.map(item => <VStack key={item.id} spacing={0} frame={{ height: previewHeight }}
                 containerRelativeFrame={{ axes: 'horizontal', count: 1, span: 1, spacing: 0 }}>
                 <GeometryReader>{({ size }: { size: Size }) => {
                   const image = comparing === item.id && item.comparison ? item.comparison : item.preview
@@ -517,7 +566,8 @@ function Scanner() {
               {count > 1 ? <Button buttonStyle="plain" disabled={index === 0} action={() => select(pages[index - 1]?.id)}>
                 <Image systemName="arrowtriangle.left.fill" font={11} foregroundStyle={accent} frame={{ width: 40, height: 36 }} />
               </Button> : null}
-              <Text font={14} fontWeight="semibold" monospacedDigit frame={{ minWidth: 52, height: 36 }}>{`${index + 1} / ${count}`}</Text>
+              <Text font={14} fontWeight="semibold" monospacedDigit frame={{ minWidth: 52, height: 36 }}
+                contentShape={{ type: 'rect' }} onLongPressGesture={count > 1 ? () => run(orderPages) : undefined}>{`${index + 1} / ${count}`}</Text>
               {count > 1 ? <Button buttonStyle="plain" disabled={index === count - 1} action={() => select(pages[index + 1]?.id)}>
                 <Image systemName="arrowtriangle.right.fill" font={11} foregroundStyle={accent} frame={{ width: 40, height: 36 }} />
               </Button> : null}
@@ -530,19 +580,6 @@ function Scanner() {
               if (!lock.current) setComparing(comparing === page.id ? null : page.id)
             }}>{compareLabel}</Button>}
           </HStack>
-          {count > 1 ? <VStack spacing={6}>
-            <ScrollView axes="horizontal" frame={{ height: 64 }}>
-              <LazyHGrid rows={[{ size: 60 }]} spacing={8}>
-                <ReorderableForEach active={active} data={pages.map(p => ({ id: p.id }))} onMove={move}
-                  builder={(item: { id: string }, i: number) => <VStack key={item.id} spacing={3}
-                    onTapGesture={() => select(item.id)} frame={{ width: 52, height: 58 }}
-                    background={<RoundedRectangle cornerRadius={10} fill={item.id === page.id ? actionFill : tile} />}>
-                    <Image image={pages[i].preview} resizable scaleToFit frame={{ width: 44, height: 34 }} />
-                    <Text font={11} fontWeight="medium" monospacedDigit foregroundStyle={item.id === page.id ? 'white' : 'secondary'}>{String(i + 1)}</Text>
-                  </VStack>} />
-              </LazyHGrid>
-            </ScrollView>
-          </VStack> : null}
         </VStack> : null}
         {page ? <VStack spacing={10} padding={{ horizontal: 12, vertical: 12 }} background={<RoundedRectangle cornerRadius={22} fill={card} />}>
           {count > 1 || page.edits?.mode === 'erase' ? <HStack>
@@ -557,28 +594,33 @@ function Scanner() {
           </HStack> : null}
           <FilterStrip key={page.id} page={page} choose={filter} />
           <Divider />
-          <HStack spacing={4}>
-            <Button buttonStyle="plain" action={() => run(() => apply(modified(page.edits, 'rotate')))}>
-              <VStack spacing={6} frame={{ maxWidth: 'infinity', height: 54 }} contentShape={{ type: 'rect' }}>
-                <Image systemName="rotate.right" font={20} frame={{ height: 24 }} /><Text font={12} fontWeight="medium">旋转 90°</Text>
-              </VStack>
-            </Button>
-            <Button buttonStyle="plain" action={() => run(startCrop)}>
-              <VStack spacing={6} frame={{ maxWidth: 'infinity', height: 54 }} contentShape={{ type: 'rect' }}>
-                <Image systemName="crop" font={20} frame={{ height: 24 }} /><Text font={12} fontWeight="medium">四角校正</Text>
-              </VStack>
-            </Button>
-            <Button buttonStyle="plain" disabled={!page.edits} action={() => run(() => apply())}>
-              <VStack spacing={6} frame={{ maxWidth: 'infinity', height: 54 }} contentShape={{ type: 'rect' }}>
-                <Image systemName="arrow.uturn.backward" font={20} frame={{ height: 24 }} /><Text font={12} fontWeight="medium">还原原图</Text>
-              </VStack>
-            </Button>
-            <Button buttonStyle="plain" action={() => run(showText)}>
-              <VStack spacing={6} frame={{ maxWidth: 'infinity', height: 54 }} contentShape={{ type: 'rect' }}>
-                <Image systemName="text.viewfinder" foregroundStyle={accent} font={20} frame={{ height: 24 }} /><Text font={12} fontWeight="medium">文字识别</Text>
-              </VStack>
-            </Button>
-          </HStack>
+          <VStack frame={{ height: 54 }}>
+            <GeometryReader>{({ size }: { size: Size }) => {
+              const frame = { width: Math.max(0, size.width / 4), height: 54, alignment: 'center' as const }
+              return <HStack spacing={0}>
+                <Button buttonStyle="plain" frame={frame} action={() => run(() => apply(modified(page.edits, 'rotate')))}>
+                  <VStack spacing={6} frame={frame} contentShape={{ type: 'rect' }}>
+                    <Image systemName="rotate.right" font={20} frame={{ height: 24 }} /><Text font={12} fontWeight="medium" lineLimit={1}>旋转 90°</Text>
+                  </VStack>
+                </Button>
+                <Button buttonStyle="plain" frame={frame} action={() => run(startCrop)}>
+                  <VStack spacing={6} frame={frame} contentShape={{ type: 'rect' }}>
+                    <Image systemName="crop" font={20} frame={{ height: 24 }} /><Text font={12} fontWeight="medium" lineLimit={1}>四角校正</Text>
+                  </VStack>
+                </Button>
+                <Button buttonStyle="plain" frame={frame} disabled={!page.edits} action={() => run(() => apply())}>
+                  <VStack spacing={6} frame={frame} contentShape={{ type: 'rect' }}>
+                    <Image systemName="arrow.uturn.backward" font={20} frame={{ height: 24 }} /><Text font={12} fontWeight="medium" lineLimit={1}>还原原图</Text>
+                  </VStack>
+                </Button>
+                <Button buttonStyle="plain" frame={frame} action={() => run(showText)}>
+                  <VStack spacing={6} frame={frame} contentShape={{ type: 'rect' }}>
+                    <Image systemName="text.viewfinder" foregroundStyle={accent} font={20} frame={{ height: 24 }} /><Text font={12} fontWeight="medium" lineLimit={1}>文字识别</Text>
+                  </VStack>
+                </Button>
+              </HStack>
+            }}</GeometryReader>
+          </VStack>
         </VStack> : null}
       </VStack>
     </ScrollView>
