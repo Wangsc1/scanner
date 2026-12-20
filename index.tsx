@@ -3,32 +3,33 @@ import {
   LazyHGrid, LazyHStack, ReorderableForEach, RoundedRectangle, ScrollView, Slider, Spacer, Text, TextField,
   VStack, WebView, useEffect, useObservable, useRef, useState
 } from 'scripting'
-import { applyEdit, copyText, exportPDF, picture, recognize, scan } from './scan'
-import { editorHTML, filterTitles, modes, modified, renderImages } from './editor'
+import { applyEdit, copyText, exportPDF, picture, preparePage, recognize } from './scan'
+import { captureDocuments } from './camera'
+import { detectStill } from './detect'
+import { closeRenderer, editorHTML, filterTitles, modes, modified, renderImages } from './editor'
 import type { Edits, Mode } from './editor'
 import type { Page } from './scan'
 
 function useOperation() {
-  const [busy, setBusy] = useState('')
-  const [notice, setNotice] = useState('')
+  const [busy, setBusy] = useState(false)
   const lock = useRef(false)
 
-  async function run(label: string, operation: () => Promise<string | void>) {
+  async function run(operation: () => Promise<unknown>) {
     if (lock.current) return
     lock.current = true
-    setBusy(label)
-    setNotice('')
+    setBusy(true)
+
     try {
-      setNotice((await operation()) || '')
+      await operation()
     } catch (error) {
       await Dialog.alert({ title: '操作未完成', message: error instanceof Error ? error.message : String(error) })
     } finally {
       lock.current = false
-      setBusy('')
+      setBusy(false)
     }
   }
 
-  return { busy, setBusy, notice, setNotice, lock, run }
+  return { busy, lock, run }
 }
 
 function TextRecognition({ pages, index, onChange }: {
@@ -36,49 +37,64 @@ function TextRecognition({ pages, index, onChange }: {
 }) {
   const dismiss = Navigation.useDismiss()
   const [page, setPage] = useState(pages[index])
-  const { busy, notice, setNotice, lock, run } = useOperation()
+  const { busy, lock, run } = useOperation()
   function update(next: Page) {
     setPage(next)
     onChange(next)
   }
 
+  const resolved = useRef(pages.slice())
+  async function copyAll() {
+    const list = resolved.current
+    list[index] = page
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].status !== 'pending') continue
+      list[i] = await recognize(list[i])
+      onChange(list[i])
+    }
+    await copyText(list)
+  }
+
   async function retry() {
-    if (page.text && !await Dialog.confirm({ title: '重新识别？', message: '识别成功后将替换本页文字。', confirmLabel: '重新识别', cancelLabel: '取消' })) return
+    if (page.status === 'edited' && page.text && !await Dialog.confirm({ title: '重新识别？', message: '识别成功后将替换本页文字。', confirmLabel: '重新识别', cancelLabel: '取消' })) return
     const result = await recognize(page)
     if (!result.text) throw new Error('没有识别到文字，原内容未更改。')
     update(result)
-    return '已重新识别本页'
   }
 
   return <NavigationStack>
     <Form navigationTitle="文字识别" navigationBarTitleDisplayMode="inline"
-      toolbar={{ confirmationAction: <Button title="完成" action={() => dismiss()} disabled={!!busy} /> }}
-      disabled={!!busy} interactiveDismissDisabled={!!busy} scrollDismissesKeyboard="interactively">
+      toolbar={{ confirmationAction: <Button title="完成" action={() => dismiss()} disabled={busy} /> }}
+      disabled={busy} interactiveDismissDisabled={busy} scrollDismissesKeyboard="interactively">
       <Section header={<Text>{`第 ${index + 1} 页`}</Text>}>
-        {page.status === 'failed' && page.text ? <Text foregroundStyle="orange" font="caption">识别未成功，以下是处理前的文字。</Text> : null}
         <TextField key={String(index)} title="本页文字" value={page.text} axis="vertical" lineLimit={{ min: 8, max: 24 }}
-          prompt={page.status === 'failed' ? '识别失败，可重试或手动输入' : '未检测到文字，可手动输入'}
           onChanged={(text: string) => {
             if (lock.current) return
-            setNotice('')
             update({ ...page, text, status: 'edited' })
           }} />
         <HStack>
-          <Button title="复制本页" buttonStyle="borderless" action={() => run('复制中…', () => copyText([page]))} />
+          <Button title="复制本页" buttonStyle="borderless" action={() => run(() => copyText([page]))} />
           <Spacer />
-          <Button title="复制全文" buttonStyle="borderless" action={() => run('复制中…', () => copyText(pages.map((p, i) => i === index ? page : p)))} />
+          <Button title="复制全文" buttonStyle="borderless" action={() => run(copyAll)} />
           <Spacer />
-          <Button title="重新识别" buttonStyle="borderless" action={() => run('识别中…', retry)} />
+          <Button title="重新识别" buttonStyle="borderless" action={() => run(retry)} />
         </HStack>
       </Section>
-      {busy || notice ? <Text font="footnote" foregroundStyle="secondary">{busy || notice}</Text> : null}
     </Form>
   </NavigationStack>
 }
 
 type Size = { width: number, height: number }
 
-function ImagePreview({ image, title }: { image: UIImage, title: string }) {
+function ImagePreview({ item, title }: { item: Page, title: string }) {
+  const [image, setImage] = useState(item.preview)
+  useEffect(() => {
+    let visible = true
+    picture(item).then(full => { if (visible) setImage(full) }).catch(() => {
+      if (visible) Dialog.alert({ title: '高清预览失败', message: '当前显示的是缩略图。' })
+    })
+    return () => { visible = false }
+  }, [item])
   const dismiss = Navigation.useDismiss()
   const [zoom, setZoom] = useState(1)
   const [offset, setOffset] = useState({ x: 0, y: 0 })
@@ -144,9 +160,9 @@ function FilterStrip({ page, choose }: { page: Page, choose: (mode: Mode, streng
     let cancelled = false
     const timer = setTimeout(async () => {
       try {
-        const source = UIImage.fromData(page.original)?.preparingThumbnail({ width: 320, height: 320 })?.toJPEGData(0.9)
+        const source = UIImage.fromData(page.working)?.preparingThumbnail({ width: 320, height: 320 })?.toJPEGData(0.9)
         if (!source) return
-        const result = await renderImages(source, page.edits ?? modified(undefined, 'color'), true)
+        const result = await renderImages(source, page.edits ?? modified(undefined, 'color'), 'samples')
         if (!cancelled) setImages(result.map(data => UIImage.fromData(data)))
       } catch {
         if (!cancelled) setImages([])
@@ -184,12 +200,14 @@ function Scanner() {
   const pages = store.value
   const setPages = (next: Page[]) => store.setValue(next)
   const [selectedID, setSelectedID] = useState<string | null>(null)
-  const { busy, setBusy, notice, setNotice, lock, run } = useOperation()
+  const { busy, lock, run } = useOperation()
   const index = Math.max(0, pages.findIndex(p => p.id === selectedID))
   const page = pages[index]
   const count = pages.length
   const active = useObservable<{ id: string } | null>(null)
 
+  const [comparing, setComparing] = useState<string | null>(null)
+  useEffect(() => { setComparing(null) }, [selectedID, busy])
   const [allPages, setAllPages] = useState(false)
   const [erasing, setErasing] = useState(false)
   const [crop, setCrop] = useState<WebViewController | null>(null)
@@ -201,22 +219,37 @@ function Scanner() {
 
   async function add(source: 'camera' | 'album') {
     const next = [...pages]
-    async function append(image: UIImage) {
-      setBusy(`正在识别第 ${next.length + 1} 页…`)
-      next.push(await scan(image))
+    let uncorrected = 0
+    async function append(image: UIImage, points?: number[][] | null, mode: Mode = 'color') {
+      const raw = preparePage(image)
+      if (source === 'camera' && points === undefined) {
+        try { points = await detectStill(raw.original) } catch { points = null }
+      }
+      let result: Page
+      if (points || mode !== 'color') {
+        const edits = modified(undefined, mode)
+        if (points) edits.points = points
+        try { result = await processed(raw, edits) } catch {
+          uncorrected++
+          result = raw
+        }
+      } else {
+        result = raw
+      }
+      next.push(result)
       setPages([...next])
-      setSelectedID(next[next.length - 1].id)
+      setSelectedID(result.id)
     }
     if (source === 'camera') {
-      do {
-        setBusy('正在拍照…')
+      const session = await captureDocuments()
+      for (const shot of session.shots) {
+        const image = UIImage.fromData(shot.jpeg)
+        if (image) await append(image, shot.points, shot.mode)
+      }
+      if (session.native) {
         const image = await Photos.takePhoto()
-        if (!image) break
-        await append(image)
-      } while (await Dialog.confirm({
-        title: `已添加第 ${next.length} 页`, message: '要继续拍下一页吗？',
-        confirmLabel: '继续拍摄', cancelLabel: '完成拍摄'
-      }))
+        if (image) await append(image)
+      }
     } else {
       const items = await Photos.pick({ filter: PHPickerFilter.images(), limit: 0 })
       const skipped: number[] = []
@@ -231,16 +264,13 @@ function Scanner() {
         title: '部分照片未导入', message: `所选照片中第 ${skipped.join('、')} 张无法读取，请检查后重新添加。`
       })
     }
-    const added = next.slice(count)
-    if (!added.length) return
-    const empty = added.filter(p => !p.text).length
-    return `已添加 ${added.length} 页` + (empty ? `，其中 ${empty} 页无文字` : '')
+    if (uncorrected) await Dialog.alert({ title: '图片处理失败', message: `${uncorrected} 页保留原图。` })
   }
 
   function select(id: string | number | null) {
     if (typeof id !== 'string' || lock.current || active.value || !store.value.some(p => p.id === id)) return
+    setComparing(null)
     setSelectedID(id)
-    setNotice('')
   }
 
   function move(indices: number[], offset: number) {
@@ -251,7 +281,6 @@ function Scanner() {
     const next = current.filter((_, i) => !from.has(i))
     next.splice(offset, 0, ...indices.map(i => current[i]))
     setPages(next)
-    setNotice('')
   }
 
   async function removePage() {
@@ -267,52 +296,47 @@ function Scanner() {
     if (position < 0) return
     setSelectedID(item.id)
     await Navigation.present({
-      element: <ImagePreview image={picture(item)} title={`${position + 1} / ${count}`} />,
+      element: <ImagePreview item={item} title={`${position + 1} / ${count}`} />,
       modalPresentationStyle: 'pageSheet'
     })
   }
 
   async function showText() {
+    if (page.status === 'pending') {
+      try { update(await recognize(page)) } catch {
+        await Dialog.alert({ title: '识别失败', message: '可手动输入或重新识别。' })
+      }
+    }
     await Navigation.present({
-      element: <TextRecognition pages={pages} index={index} onChange={update} />,
+      element: <TextRecognition pages={store.value} index={index} onChange={update} />,
       modalPresentationStyle: 'pageSheet'
     })
   }
 
   async function processed(item: Page, edits?: Edits) {
-    const jpeg = edits ? (await renderImages(item.original, edits))[0] : item.original
+    const [jpeg, before] = edits ? await renderImages(item.working, edits, 'preview') : [item.working]
     if (!jpeg) throw new Error('无法读取处理后的图片。')
-    return applyEdit(item, jpeg, edits)
+    return applyEdit(item, jpeg, edits, before)
   }
 
   async function apply(edits?: Edits) {
     const next = await processed(page, edits)
     update(next)
-    if (next.status === 'failed') return '图片已更新，文字识别失败，可重新识别'
-    if (next.status === 'edited') return '已保留手动校对的文字'
   }
 
   function filter(mode: Mode, strength = page.edits?.strength ?? 0.65) {
     const batch = count > 1 && allPages
     const same = (p: Page) => (p.edits?.mode ?? 'color') === mode && (p.edits?.strength ?? 0.65) === strength
     if (batch ? pages.every(same) : same(page)) return
-    return run('正在应用' + filterTitles[mode] + '…', async () => {
-      if (mode === 'erase' && !await Dialog.confirm({
-        title: batch ? '对所有页去除手写？' : '去除手写？',
-        message: '自动淡化红蓝笔迹，也可能影响彩色正文和印章。黑笔可用手动擦除；切回原图可恢复。',
-        confirmLabel: '应用', cancelLabel: '取消'
-      })) return
+    return run(async () => {
       const settings = (p: Page) => ({ ...modified(p.edits, mode), strength })
       if (!batch) return apply(settings(page))
       const next = pages.slice()
       for (let i = 0; i < count; i++) {
         if (same(pages[i])) continue
-        setBusy(`正在处理 ${i + 1} / ${count}`)
         next[i] = await processed(pages[i], settings(pages[i]))
       }
       setPages(next)
-      const failed = next.filter(p => p.status === 'failed').length
-      return `已应用到 ${count} 页` + (failed ? `，${failed} 页文字需重新识别` : '')
     })
   }
 
@@ -322,7 +346,7 @@ function Scanner() {
       await web.addScriptMessageHandler('cancel', () => setCrop(null))
       await web.addScriptMessageHandler('finish', (edits: Edits) => {
         setCrop(null)
-        return run(erase ? '正在擦除…' : '正在校正…', () => apply(edits))
+        return run(() => apply(edits))
       })
       if (!await web.loadHTML(editorHTML(page.original.toBase64String(), page.edits, erase))) throw new Error('无法打开四角校正。')
       setErasing(erase)
@@ -346,27 +370,26 @@ function Scanner() {
   return <NavigationStack>
     <ScrollView navigationTitle="scanner" navigationBarTitleDisplayMode="inline"
       toolbar={{
-        cancellationAction: <Button disabled={!!busy} action={close}><Image systemName="xmark" /></Button>,
-        ...(page ? { primaryAction: <Button disabled={!!busy} action={() => run('移除页面…', removePage)}><Image systemName="trash" /></Button> } : {})
+        cancellationAction: <Button disabled={busy} action={close}><Image systemName="xmark" /></Button>,
+        ...(page ? { primaryAction: <Button disabled={busy} action={() => run(removePage)}><Image systemName="trash" /></Button> } : {})
       }} background="systemGroupedBackground">
-      <VStack padding spacing={16} disabled={!!busy}>
+      <VStack padding spacing={16} disabled={busy}>
         <VStack padding spacing={12} background={<RoundedRectangle cornerRadius={20} fill="secondarySystemGroupedBackground" />}>
           {!page ? <VStack spacing={10} padding frame={{ maxWidth: 'infinity' }}>
             <Image systemName="doc.viewfinder" font={48} foregroundStyle="teal" />
             <Text font="headline">扫描纸质文件</Text>
           </VStack> : null}
           <HStack spacing={14}>
-            <Button buttonStyle="borderedProminent" action={() => run('打开相机…', () => add('camera'))}>
+            <Button buttonStyle="borderedProminent" action={() => run(() => add('camera'))}>
               <Text frame={{ maxWidth: 'infinity', alignment: 'center' }}>{count ? '继续拍照' : '拍照扫描'}</Text>
             </Button>
-            <Button buttonStyle="bordered" action={() => run('选择照片…', () => add('album'))}>
+            <Button buttonStyle="bordered" action={() => run(() => add('album'))}>
               <HStack spacing={6} frame={{ maxWidth: 'infinity', alignment: 'center' }}>
                 <Image systemName="photo.on.rectangle" />
                 <Text>导入图片</Text>
               </HStack>
             </Button>
           </HStack>
-          {busy || notice ? <Text font="footnote" foregroundStyle="secondary">{busy || notice}</Text> : null}
         </VStack>
         {page ? <VStack padding spacing={9} background={<RoundedRectangle cornerRadius={20} fill="secondarySystemGroupedBackground" />}>
           <ScrollView axes="horizontal" scrollIndicator="hidden" scrollTargetBehavior="paging"
@@ -375,20 +398,32 @@ function Scanner() {
             <LazyHStack spacing={0} scrollTargetLayout>
               {pages.map(item => <VStack key={item.id} spacing={0}
                 containerRelativeFrame={{ axes: 'horizontal', count: 1, span: 1, spacing: 0 }}>
-                <Image image={item.preview} resizable scaleToFit frame={{ maxWidth: 'infinity', height: 280 }}
-                  onTapGesture={() => run('打开预览…', () => preview(item))} />
+                <Image image={comparing === item.id && item.comparison ? item.comparison : item.preview} resizable scaleToFit frame={{ maxWidth: 'infinity', height: 280 }}
+                  onTapGesture={() => run(() => preview(item))} />
               </VStack>)}
             </LazyHStack>
           </ScrollView>
-          {count > 1 ? <HStack spacing={12}>
-            <Button buttonStyle="plain" disabled={index === 0} action={() => select(pages[index - 1]?.id)}>
-              <Image systemName="arrowtriangle.left.fill" font={12} frame={{ width: 44, height: 36 }} />
-            </Button>
-            <Text font="subheadline" monospacedDigit>{`${index + 1} / ${count}`}</Text>
-            <Button buttonStyle="plain" disabled={index === count - 1} action={() => select(pages[index + 1]?.id)}>
-              <Image systemName="arrowtriangle.right.fill" font={12} frame={{ width: 44, height: 36 }} />
-            </Button>
-          </HStack> : null}
+          <HStack spacing={0}>
+            <Text frame={{ width: 70 }}>{''}</Text>
+            <Spacer />
+            <HStack spacing={6}>
+              {count > 1 ? <Button buttonStyle="plain" disabled={index === 0} action={() => select(pages[index - 1]?.id)}>
+                <Image systemName="arrowtriangle.left.fill" font={12} frame={{ width: 44, height: 36 }} />
+              </Button> : null}
+              <Text font="subheadline" monospacedDigit>{`${index + 1} / ${count}`}</Text>
+              {count > 1 ? <Button buttonStyle="plain" disabled={index === count - 1} action={() => select(pages[index + 1]?.id)}>
+                <Image systemName="arrowtriangle.right.fill" font={12} frame={{ width: 44, height: 36 }} />
+              </Button> : null}
+            </HStack>
+            <Spacer />
+            <HStack spacing={4} frame={{ width: 70, height: 40 }}
+              foregroundStyle={comparing === page.id ? '#00AB92' : page.comparison ? 'primary' : 'secondary'}
+              onLongPressGesture={{ minDuration: 9000, perform: () => setComparing(null),
+                onPressingChanged: (down: boolean) => setComparing(down && page.comparison && !lock.current ? page.id : null) }}>
+              <Image systemName="rectangle.lefthalf.inset.filled" font={15} />
+              <Text font="subheadline">对比</Text>
+            </HStack>
+          </HStack>
           {count > 1 ? <VStack spacing={6}>
             <ScrollView axes="horizontal" frame={{ height: 64 }}>
               <LazyHGrid rows={[{ size: 60 }]} spacing={8}>
@@ -403,7 +438,7 @@ function Scanner() {
             </ScrollView>
           </VStack> : null}
           {count > 1 || page.edits?.mode === 'erase' ? <HStack>
-            {page.edits?.mode === 'erase' ? <Button title="手动擦除" systemImage="eraser" buttonStyle="borderless" action={() => run('打开擦除…', () => startCrop(true))} /> : null}
+            {page.edits?.mode === 'erase' ? <Button title="手动擦除" systemImage="eraser" buttonStyle="borderless" action={() => run(() => startCrop(true))} /> : null}
             <Spacer />
             {count > 1 ? <Button buttonStyle="plain" action={() => setAllPages(!allPages)}>
               <HStack spacing={5}>
@@ -414,22 +449,22 @@ function Scanner() {
           </HStack> : null}
           <FilterStrip key={page.id} page={page} choose={filter} />
           <HStack spacing={4}>
-            <Button buttonStyle="plain" action={() => run('正在旋转…', () => apply(modified(page.edits, 'rotate')))}>
+            <Button buttonStyle="plain" action={() => run(() => apply(modified(page.edits, 'rotate')))}>
               <VStack spacing={5} frame={{ maxWidth: 'infinity' }}>
                 <Image systemName="rotate.right" font={19} /><Text font="caption">旋转 90°</Text>
               </VStack>
             </Button>
-            <Button buttonStyle="plain" action={() => run('打开校正…', startCrop)}>
+            <Button buttonStyle="plain" action={() => run(startCrop)}>
               <VStack spacing={5} frame={{ maxWidth: 'infinity' }}>
                 <Image systemName="crop" font={19} /><Text font="caption">四角校正</Text>
               </VStack>
             </Button>
-            <Button buttonStyle="plain" disabled={!page.edits} action={() => run('正在还原…', () => apply())}>
+            <Button buttonStyle="plain" disabled={!page.edits} action={() => run(() => apply())}>
               <VStack spacing={5} frame={{ maxWidth: 'infinity' }}>
                 <Image systemName="arrow.uturn.backward" font={19} /><Text font="caption">还原原图</Text>
               </VStack>
             </Button>
-            <Button buttonStyle="plain" action={() => run('查看文字…', showText)}>
+            <Button buttonStyle="plain" action={() => run(showText)}>
               <VStack spacing={5} frame={{ maxWidth: 'infinity' }}>
                 <Image systemName="text.viewfinder" font={19} /><Text font="caption">文字识别</Text>
               </VStack>
@@ -439,9 +474,9 @@ function Scanner() {
         {page ? <VStack padding spacing={12} background={<RoundedRectangle cornerRadius={20} fill="secondarySystemGroupedBackground" />}>
           <Text font="subheadline" foregroundStyle="secondary">{`导出 PDF · 共 ${count} 页`}</Text>
           <HStack>
-            <Button title="存储到「文件」" systemImage="folder" action={() => run('生成 PDF…', () => exportPDF(pages, 'save', setBusy))} />
+            <Button title="存储到「文件」" systemImage="folder" action={() => run(() => exportPDF(pages, 'save'))} />
             <Spacer />
-            <Button title="分享 PDF" systemImage="square.and.arrow.up" action={() => run('生成 PDF…', () => exportPDF(pages, 'share', setBusy))} />
+            <Button title="分享 PDF" systemImage="square.and.arrow.up" action={() => run(() => exportPDF(pages, 'share'))} />
           </HStack>
         </VStack> : null}
       </VStack>
@@ -452,6 +487,6 @@ function Scanner() {
 async function main() {
   try {
     await Navigation.present({ element: <Scanner />, modalPresentationStyle: 'fullScreen', swipeBackBehavior: 'disabled' })
-  } finally { Script.exit() }
+  } finally { closeRenderer(); Script.exit() }
 }
 main()

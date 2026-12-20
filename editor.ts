@@ -24,7 +24,16 @@ function orient(){
 }
 function rectify(limit){
  const w=source.width,h=source.height,ctx=source.getContext('2d');
- const p=edits.points.map(([x,y])=>[x*(w-1),y*(h-1)]);
+ const corners=edits.points;
+ if(corners[0][0]===0&&corners[0][1]===0&&corners[1][0]===1&&corners[1][1]===0&&
+    corners[2][0]===1&&corners[2][1]===1&&corners[3][0]===0&&corners[3][1]===1){
+  const k=Math.min(1,limit/Math.max(w,h)),W=Math.max(1,Math.round(w*k)),H=Math.max(1,Math.round(h*k));
+  let input=ctx;
+  if(k<1){const thumb=document.createElement('canvas');thumb.width=W;thumb.height=H;
+   input=thumb.getContext('2d');input.drawImage(source,0,0,W,H)}
+  const out=input.getImageData(0,0,W,H);enhance(out.data,W,H,edits.mode,edits.strength??.65);return out;
+ }
+ const p=corners.map(([x,y])=>[x*(w-1),y*(h-1)]);
  const len=(i,j)=>Math.hypot(p[i][0]-p[j][0],p[i][1]-p[j][1]);
  const rw=Math.max(len(0,1),len(2,3))+1,rh=Math.max(len(0,3),len(1,2))+1,k=Math.min(1,limit/Math.max(rw,rh));
  const W=Math.max(2,Math.round(rw*k)),H=Math.max(2,Math.round(rh*k));
@@ -114,11 +123,11 @@ const clamp=(n,m)=>Math.max(0,Math.min(n,m));
 ${kernel}
 img.src='data:image/jpeg;base64,'+base64;
 await img.decode();orient();
-return filters.map(mode=>{
+return filters.map((mode,index)=>{
  edits.mode=mode;
  const manual=mode==='erase' && edits.strokes?.length;
  if(manual)paint(source.getContext('2d'),edits.strokes,source.width,source.height);
- const pixels=rectify(limit);
+ const pixels=rectify(index===1&&limit===900 ? 540 : limit);
  if(manual)orient();
  out.width=pixels.width;out.height=pixels.height;
  out.getContext('2d').putImageData(pixels,0,0);
@@ -127,19 +136,37 @@ return filters.map(mode=>{
  return jpeg;
 });`
 
-export async function renderImages(source: Data, edits: Edits, samples = false) {
-  const web = new WebViewController({ ephemeral: true })
+let renderer: WebViewController | undefined
+let loaded: Promise<boolean> | undefined
+
+export function closeRenderer() {
+  renderer?.dispose()
+  renderer = undefined
+  loaded = undefined
+}
+
+export async function renderImages(source: Data, edits: Edits, target: 'full' | 'preview' | 'samples' = 'full') {
+  if (!renderer) {
+    renderer = new WebViewController({ ephemeral: true })
+    loaded = renderer.loadHTML(`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:">`)
+  }
+  const web = renderer
   try {
-    await web.loadHTML(`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:">`)
+    if (!await loaded) throw new Error('图像处理器初始化失败。')
     const encoded = await web.callAsyncJavaScript<string[]>(processImage, {
-      base64: source.toBase64String(), edits, filters: samples ? [...modes] : [edits.mode], limit: samples ? 132 : 2400
+      base64: source.toBase64String(), edits,
+      filters: target === 'samples' ? [...modes] : target === 'preview' && edits.mode !== 'color' ? [edits.mode, 'color'] : [edits.mode],
+      limit: target === 'samples' ? 132 : target === 'preview' ? 900 : 2400
     })
     return encoded.map(s => {
       const image = Data.fromBase64String(s)
       if (!image) throw new Error('无法读取处理后的图片。')
       return image
     })
-  } finally { web.dispose() }
+  } catch (error) {
+    if (renderer === web) closeRenderer()
+    throw error
+  }
 }
 
 export function editorHTML(base64: string, previous?: Edits, erasing = false) {
@@ -147,20 +174,19 @@ export function editorHTML(base64: string, previous?: Edits, erasing = false) {
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
 <style>
-*{box-sizing:border-box;-webkit-user-select:none;-webkit-touch-callout:none}body{margin:0;height:100dvh;background:#10171e;color:#edf5fa;font:15px -apple-system,sans-serif;display:flex;flex-direction:column;gap:10px;padding:12px 12px max(14px,env(safe-area-inset-bottom))}footer{display:flex;gap:8px}button{background:#26333e;color:inherit;font:inherit;padding:10px 6px;border:0;border-radius:12px;flex:1;white-space:nowrap}#apply{background:#70e1ce;color:#0a302d}button:active{opacity:.7}main{position:relative;min-height:100px;flex:1;display:grid;place-items:center;touch-action:none}#surface{position:absolute;touch-action:none}canvas{width:100%;height:100%;display:block}svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}p{font-size:13px;text-align:center;margin:0;color:#b8cbd8;line-height:1.45}#stage{position:fixed;inset:0;display:grid;place-items:center;background:#10171ed9;z-index:5}[hidden]{display:none!important}@media(max-height:450px){body{gap:4px;padding:4px 12px}button{padding:5px}p{display:none}}
+*{box-sizing:border-box;-webkit-user-select:none;-webkit-touch-callout:none}body{margin:0;height:100dvh;background:#10171e;color:#edf5fa;font:15px -apple-system,sans-serif;display:flex;flex-direction:column;gap:10px;padding:12px 12px max(14px,env(safe-area-inset-bottom))}footer{display:flex;gap:8px}button{background:#26333e;color:inherit;font:inherit;padding:10px 6px;border:0;border-radius:12px;flex:1;white-space:nowrap}#apply{background:#70e1ce;color:#0a302d}button:active{opacity:.7}main{position:relative;min-height:100px;flex:1;display:grid;place-items:center;touch-action:none}#surface{position:absolute;touch-action:none}canvas{width:100%;height:100%;display:block}svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}#stage{position:fixed;inset:0;display:grid;place-items:center;background:#10171ed9;z-index:5}[hidden]{display:none!important}@media(max-height:450px){body{gap:4px;padding:4px 12px}button{padding:5px}}
 </style></head><body>
 <main><div id="surface"><canvas id="display"></canvas><svg id="handles"></svg></div></main>
-<p id="hint">拖动四角对齐纸张边缘，再点「预览」检查。</p>
 <footer><button id="cancel">取消</button><button id="toggle">预览</button><button id="apply">应用</button></footer>
-<div id="stage">读取图片…</div>
+<div id="stage"></div>
 <script>
 'use strict';
-const $=s=>document.querySelector(s), main=$('main'), surface=$('#surface'), handles=$('#handles'),display=$('#display'),hint=$('#hint'),stage=$('#stage');
+const $=s=>document.querySelector(s), main=$('main'), surface=$('#surface'), handles=$('#handles'),display=$('#display'),stage=$('#stage');
 const img=new Image(), source=document.createElement('canvas');
 const edits=${JSON.stringify(previous || { points: [[0,0],[1,0],[1,1],[0,1]], turns: 0, mode: 'color' })};
 const erasing=${erasing};
 let preview=false, drag=-1, ready=false, line=null;
-if(erasing){edits.strokes=edits.strokes||[];$('#toggle').textContent='撤销';hint.textContent='涂抹要去掉的笔迹，避开正文。'}
+if(erasing){edits.strokes=edits.strokes||[];$('#toggle').textContent='撤销';}
 const clamp=(n,m)=>Math.max(0,Math.min(n,m));
 function valid(p){
  return p.every(([x,y],i)=>{const [a,b]=p[(i+1)%4],[u,v]=p[(i+2)%4];return (a-x)*(v-b)-(b-y)*(u-a)>.002 && Math.hypot(a-x,b-y)>.025});
@@ -201,15 +227,15 @@ function render(){
  display.width=out.width;display.height=out.height;const c=display.getContext('2d');
  if(preview)c.putImageData(out,0,0);else c.drawImage(source,0,0);
  $('#toggle').textContent=preview?'调整四角':'预览';
- hint.textContent=preview?'确认校正效果后点「应用」':'拖动四角对齐纸张边缘，再点「预览」检查。';
+
  size();
 }
 $('#toggle').onclick=()=>{if(erasing)edits.strokes.pop();else preview=!preview;render()};
 $('#cancel').onclick=()=>window.webkit.messageHandlers.cancel.postMessage(null);
 $('#apply').onclick=async()=>{
- stage.hidden=false;stage.textContent='正在处理…';
+ stage.hidden=false;
  try{await window.webkit.messageHandlers.finish.postMessage(edits)}
- catch{stage.hidden=true;hint.textContent='操作未完成，请重试。'}
+ catch{stage.hidden=true}
 };
 // Some browsers suppress the synthesized click immediately after dragging a corner.
 for (const button of document.querySelectorAll('button')) {
