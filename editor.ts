@@ -498,21 +498,95 @@ function edgeOffset(line,trend,i,depth){
  const t=Math.min(1,depth/trend.reach);
  return line[i]+(trend.smooth[i]-line[i])*t*t*(3-2*t);
 }
+// A nearly planar grid provides stronger evidence about the printed surface than
+// the edge of a sheet. Fit continuous trends across entire rows, including merged cells.
+function flatGrid(gray,w,h){
+ function axis(vertical){
+  const lines=tableLines(gray,w,h,vertical);
+  if(!lines)return null;
+  const {guides,n}=lines,depth=vertical?w:h;
+  const longest=Math.max(...guides.map(l=>l.end-l.start));
+  if(longest<n*.42)return null;
+  const fits=[];
+  for(const line of guides){
+   const {start,end,smooth,center}=line,len=end-start;
+   if(len<longest*.8)continue;
+   const mid=(end+start)/2,variance=len*(len+2)/12;
+   let xy=0,qy=0,qq=0;
+   for(let i=start;i<=end;i++){
+    const x=i-mid,q=x*x-variance;
+    xy+=smooth[i]*x;qy+=smooth[i]*q;qq+=q*q;
+   }
+   const slope=xy/((len+1)*variance),curve=qy/qq;
+   let error=0;
+   for(let i=start;i<=end;i++){
+    const x=i-mid;
+    error+=(smooth[i]-x*slope)**2;
+   }
+   fits.push({center,mid,variance,slope,curve,error:Math.sqrt(error/(len+1))*depth});
+  }
+  if(fits.length<2||fits[fits.length-1].center-fits[0].center<.21)return null;
+  // Repeated large deviations indicate a genuinely curved grid. Keep the full mesh for it.
+  const errors=fits.map(l=>l.error).sort((a,b)=>a-b);
+  if(errors[Math.floor(errors.length/2)]>1.15||errors[errors.length-1]>1.85)return null;
+  const mean=fits.reduce((v,l)=>v+l.center,0)/fits.length;
+  const weight=fits.reduce((v,l)=>v+(l.center-mean)**2,0);
+  return (u,v)=>{
+   let avg=0,delta=0;
+   for(const l of fits){
+    const x=u*(n-1)-l.mid;
+    const value=l.slope*x+l.curve*(x*x-l.variance);
+    avg+=value;delta+=value*(l.center-mean);
+   }
+   return avg/fits.length+delta*(v-mean)/weight;
+  };
+ }
+ const across=axis(false);if(!across)return null;
+ const down=axis(true);if(!down)return null;
+ const N=97,dx=new Float32Array(N*N),dy=new Float32Array(N*N);
+ for(let j=0,k=0;j<N;j++)for(let i=0;i<N;i++,k++){
+  const u=i/(N-1),v=j/(N-1);
+  dx[k]=down(v,u);dy[k]=across(u,v);
+  if(Math.abs(dx[k])>.032||Math.abs(dy[k])>.032)return null;
+ }
+ return {N,dx,dy,flat:true};
+}
+function flatMargin(value,first,last,pos){
+ const near=pos<.5?first:last,dist=Math.min(pos,1-pos);
+ const t=Math.min(1,dist/Math.max(.035,Math.abs(near-value)*5));
+ return near+(value-near)*t*t*(3-2*t);
+}
 function tableMesh(src,w,h,mapping,bounds,trend,W,H){
  if(Math.min(W,H)<300)return null;
  const scale=Math.min(1,1100/Math.max(W,H)),cols=Math.round(W*scale),rows=Math.round(H*scale);
- const gray=new Uint8Array(cols*rows),[top,right,bottom,left]=bounds;
+ const gray=new Uint8Array(cols*rows),plane=new Uint8Array(cols*rows),[top,right,bottom,left]=bounds;
  const {a,b,d,e,g,t,x0,y0}=mapping;
  for(let j=0,k=0;j<rows;j++){
   const v=j/(rows-1),y=Math.round(v*(H-1));
   for(let i=0;i<cols;i++,k++){
    const u=i/(cols-1),x=Math.round(u*(W-1));
+   const den=1+g*u+t*v,px=Math.round((a*u+b*v+x0)/den),py=Math.round((d*u+e*v+y0)/den);
+   const q=4*(py*w+px);
+   plane[k]=(77*src[q]+150*src[q+1]+29*src[q+2])>>8;
    const U=u+edgeOffset(left,trend[3],y,u)*(1-u)+edgeOffset(right,trend[1],y,1-u)*u,
     V=v+edgeOffset(top,trend[0],x,v)*(1-v)+edgeOffset(bottom,trend[2],x,1-v)*v;
    const z=1+g*U+t*V,X=Math.round((a*U+b*V+x0)/z),Y=Math.round((d*U+e*V+y0)/z);
    const idx=4*(Y*w+X);
    gray[k]=X<0||Y<0||X>=w||Y>=h?255:(77*src[idx]+150*src[idx+1]+29*src[idx+2])>>8;
   }
+ }
+ const flat=flatGrid(plane,cols,rows);
+ if(flat){
+  // Retain local correction only with independent evidence from several long text lines.
+  const sideways=edits.turns%2===1;
+  const upright=sideways?new Uint8Array(plane.length):plane;
+  if(sideways)for(let y=0;y<rows;y++)for(let x=0;x<cols;x++)upright[x*rows+y]=plane[y*cols+x];
+  const width=sideways?rows:cols;
+  const curved=textGuides(upright,width,sideways?cols:rows).filter(({points,height})=>{
+   if(points[points.length-1].x-points[0].x<width*.3)return false;
+   return Math.max(...points.map(p=>Math.abs(p.dy)))>Math.max(3,height*.28);
+  });
+  if(curved.length<3)return flat;
  }
  return alignText(gray,cols,rows,tableField(gray,cols,rows));
 }
@@ -546,14 +620,21 @@ function geometry(limit){
   const row=v*(size-1),j=Math.min(size-2,row|0),blend=row-j;
   for(let x=0;x<W;x++,i+=4){
    const u=x*du;
-   let U=u+edgeOffset(left,trend[3],y,u)*(1-u)+edgeOffset(right,trend[1],y,1-u)*u,
-    V=v+edgeOffset(top,trend[0],x,v)*(1-v)+edgeOffset(bottom,trend[2],x,1-v)*v;
+   let U=u,V=v;
+   if(!mesh?.flat){
+    U+=edgeOffset(left,trend[3],y,u)*(1-u)+edgeOffset(right,trend[1],y,1-u)*u;
+    V+=edgeOffset(top,trend[0],x,v)*(1-v)+edgeOffset(bottom,trend[2],x,1-v)*v;
+   }
    if(mesh){
     const col=u*(size-1),m=Math.min(size-2,col|0),fx=col-m,k=j*size+m;
     const wa=(1-fx)*(1-blend),wb=fx*(1-blend),wc=(1-fx)*blend,wd=fx*blend;
     const {dx,dy}=mesh;
-    U+=dx[k]*wa+dx[k+1]*wb+dx[k+size]*wc+dx[k+size+1]*wd;
-    V+=dy[k]*wa+dy[k+1]*wb+dy[k+size]*wc+dy[k+size+1]*wd;
+    const X=dx[k]*wa+dx[k+1]*wb+dx[k+size]*wc+dx[k+size+1]*wd;
+    const Y=dy[k]*wa+dy[k+1]*wb+dy[k+size]*wc+dy[k+size+1]*wd;
+    if(mesh.flat){
+     U=u+flatMargin(X,left?.[y]??0,right?.[y]??0,u);
+     V=v+flatMargin(Y,top?.[x]??0,bottom?.[x]??0,v);
+    }else{U+=X;V+=Y}
    }
    const inv=1/(g*U+t*V+1),X=(a*U+b*V+x0)*inv,Y=(d*U+e*V+y0)*inv;
    if(X<-.5||Y<-.5||X>w-.5||Y>h-.5){dst[i]=dst[i+1]=dst[i+2]=dst[i+3]=255;continue}
