@@ -325,20 +325,29 @@ function Viewfinder({ web, mount }: { web: WebViewController, mount: MountFinder
     frame={{ maxWidth: 'infinity', maxHeight: 'infinity' }} background="black" />
 }
 
-function CropSheet({ web, commit }: { web: WebViewController, commit: (edits: Edits) => void }) {
+type EditorSession = { erase: boolean, edits?: Edits, close?: (edits?: Edits) => void }
+
+function CropSheet({ web, session }: { web: WebViewController, session: EditorSession }) {
   const dismiss = Navigation.useDismiss()
   const { busy, run } = useOperation()
+  useEffect(() => {
+    session.close = edits => {
+      session.close = undefined
+      session.edits = edits
+      dismiss()
+    }
+    return () => { session.close = undefined }
+  }, [])
   async function finish() {
     const edits = await web.evaluateJavaScript<Edits | null>('return window.getCropEdits()')
     if (!edits || edits.points?.length !== 4) throw new Error('暂时无法读取四角位置。')
-    commit(edits)
-    dismiss()
+    session.close?.(edits)
   }
   return <NavigationStack tint={ink}>
-    <VStack navigationTitle="四角校正" navigationBarTitleDisplayMode="inline"
+    <VStack navigationTitle={session.erase ? '手动擦除' : '四角校正'} navigationBarTitleDisplayMode="inline"
       toolbar={{
-        cancellationAction: <Button tint={ink} action={() => { if (!busy) dismiss() }}><Image systemName="xmark" foregroundStyle={ink} /></Button>,
-        confirmationAction: <Button title="完成" tint={ink} foregroundStyle={ink} action={() => run(finish)} />
+        cancellationAction: <Button tint={ink} action={() => { if (!busy) session.close?.() }}><Image systemName="xmark" foregroundStyle={ink} /></Button>,
+        ...(!session.erase ? { confirmationAction: <Button title="完成" tint={ink} foregroundStyle={ink} action={() => run(finish)} /> } : {})
       }} interactiveDismissDisabled={true}>
       <WebView controller={web} frame={{ maxWidth: 'infinity', maxHeight: 'infinity' }} />
     </VStack>
@@ -649,27 +658,20 @@ function Scanner() {
   }
 
   async function startCrop(erase = false) {
-    const web = new WebViewController(erase ? { ephemeral: true } : {
+    const web = new WebViewController({
       ephemeral: true, settings: { isScrollEnabled: false, bounces: false }
     })
-    const result: { edits?: Edits } = {}
+    const result: EditorSession = { erase }
     try {
       if (erase) {
-        await web.addScriptMessageHandler('cancel', () => web.dismiss())
-        await web.addScriptMessageHandler('finish', (edits: Edits) => {
-          result.edits = edits
-          web.dismiss()
-        })
+        await web.addScriptMessageHandler('cancel', () => result.close?.())
+        await web.addScriptMessageHandler('finish', (edits: Edits) => result.close?.(edits))
       }
       if (!await web.loadHTML(editorHTML(page.original.toBase64String(), page.edits, erase))) throw new Error('无法打开图像编辑器。')
-      if (erase) {
-        await web.present({ navigationTitle: '手动擦除' })
-      } else {
-        await Navigation.present({
-          element: <CropSheet web={web} commit={edits => { result.edits = edits }} />,
-          modalPresentationStyle: 'fullScreen', swipeBackBehavior: 'disabled'
-        })
-      }
+      await Navigation.present({
+        element: <CropSheet web={web} session={result} />,
+        modalPresentationStyle: 'fullScreen', swipeBackBehavior: 'disabled'
+      })
     } finally { web.dispose() }
     if (!result.edits) return
     if (!erase) {
