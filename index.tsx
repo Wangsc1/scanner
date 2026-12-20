@@ -216,15 +216,33 @@ function filterBackground(selected: boolean) {
   </ZStack>
 }
 
-function FilterStrip({ page, choose, busy }: {
-  page: Page, choose: (mode: Mode, strength?: number) => Promise<boolean>, busy: boolean
-}) {
-  const [images, setImages] = useState<(UIImage | null)[]>([])
+type ChooseFilter = (mode: Mode, strength?: number) => Promise<boolean>
+
+function FilterStrength({ page, choose, busy }: { page: Page, choose: ChooseFilter, busy: boolean }) {
   const selected = page.edits?.mode ?? 'color'
   const strength = page.edits?.strength ?? 0.65
   const [level, setLevel] = useState(strength)
   const draft = useRef(strength)
   useEffect(() => { draft.current = strength; setLevel(strength) }, [selected, strength])
+  return <HStack spacing={6} frame={{ maxWidth: 'infinity', height: 44 }}>
+    <Slider accessibilityLabel="强度" disabled={busy} tint={accent} min={0} max={1} step={0.05} value={level}
+      onChanged={(n: number) => { draft.current = n; setLevel(n) }}
+      onEditingChanged={async (editing: boolean) => {
+        if (editing) return
+        if (!await choose(selected, draft.current)) {
+          draft.current = strength
+          setLevel(strength)
+        }
+      }} />
+    <Text font={12} monospacedDigit fontWeight="semibold" foregroundStyle={accent} frame={{ width: 42, height: 24 }}
+      background={<RoundedRectangle cornerRadius={8} fill={softFill} />}>{`${Math.round(level * 100)}%`}</Text>
+  </HStack>
+}
+
+function FilterStrip({ page, choose }: { page: Page, choose: ChooseFilter }) {
+  const [images, setImages] = useState<(UIImage | null)[]>([])
+  const selected = page.edits?.mode ?? 'color'
+  const strength = page.edits?.strength ?? 0.65
   useEffect(() => {
     let cancelled = false
     const timer = setTimeout(async () => {
@@ -243,35 +261,18 @@ function FilterStrip({ page, choose, busy }: {
     return () => { cancelled = true; clearTimeout(timer) }
   }, [page.id, page.edits?.turns, page.edits?.points, page.edits?.strokes, strength])
 
-  return <VStack spacing={6}>
-    <ScrollView axes="horizontal" scrollIndicator="hidden" frame={{ height: 62 }}>
-      <HStack spacing={8}>
-        {modes.map((mode, i) => <Button key={mode} buttonStyle="plain" action={() => choose(mode)}>
-          <VStack spacing={3} padding={{ vertical: 4 }} frame={{ width: 62, height: 58 }} contentShape={{ type: 'rect' }}
-            background={filterBackground(selected === mode)}>
-            {images[i] ? <Image image={images[i]!} resizable scaleToFit frame={{ width: 54, height: 35 }} />
-              : <Image systemName="photo" foregroundStyle={selected === mode ? accent : secondary} frame={{ height: 35 }} />}
-            <Text font={11} lineLimit={1} fontWeight={selected === mode ? 'bold' : 'medium'} foregroundStyle={selected === mode ? accent : secondary}>{filterTitles[mode]}</Text>
-          </VStack>
-        </Button>)}
-      </HStack>
-    </ScrollView>
-    {hasStrength(selected) ? <HStack>
-      <Image systemName="slider.horizontal.3" font={13} foregroundStyle={secondary} />
-      <Text font="caption" foregroundStyle={secondary}>强度</Text>
-      <Slider disabled={busy} tint={accent} min={0} max={1} step={0.05} value={level}
-        onChanged={(n: number) => { draft.current = n; setLevel(n) }}
-        onEditingChanged={async (editing: boolean) => {
-          if (editing) return
-          if (!await choose(selected, draft.current)) {
-            draft.current = strength
-            setLevel(strength)
-          }
-        }} />
-      <Text font={12} monospacedDigit fontWeight="semibold" foregroundStyle={accent} frame={{ width: 48, height: 24 }}
-        background={<RoundedRectangle cornerRadius={8} fill={softFill} />}>{`${Math.round(level * 100)}%`}</Text>
-    </HStack> : null}
-  </VStack>
+  return <ScrollView axes="horizontal" scrollIndicator="hidden" frame={{ height: 62 }}>
+    <HStack spacing={8}>
+      {modes.map((mode, i) => <Button key={mode} buttonStyle="plain" action={() => choose(mode)}>
+        <VStack spacing={3} padding={{ vertical: 4 }} frame={{ width: 62, height: 58 }} contentShape={{ type: 'rect' }}
+          background={filterBackground(selected === mode)}>
+          {images[i] ? <Image image={images[i]!} resizable scaleToFit frame={{ width: 54, height: 35 }} />
+            : <Image systemName="photo" foregroundStyle={selected === mode ? accent : secondary} frame={{ height: 35 }} />}
+          <Text font={11} lineLimit={1} fontWeight={selected === mode ? 'bold' : 'medium'} foregroundStyle={selected === mode ? accent : secondary}>{filterTitles[mode]}</Text>
+        </VStack>
+      </Button>)}
+    </HStack>
+  </ScrollView>
 }
 
 function ReviewGlass({ web, bar, fallback }: { web: WebViewController, bar: ReviewBar, fallback: () => void }) {
@@ -344,13 +345,12 @@ function CropSheet({ web, commit }: { web: WebViewController, commit: (edits: Ed
   </NavigationStack>
 }
 
-function imageAreaHeight(height: number, multiple: boolean, mode?: Mode) {
+function imageAreaHeight(height: number, multiple: boolean) {
   const controls = 62 + 0.5 + 46 + 2 * 7 + 2 * 8
-  const options = mode === 'erase' ? 42 : multiple ? 31 : 0
-  const slider = hasStrength(mode) ? 40 : 0
+  const options = multiple ? 31 : 0
   const pageBar = 44 + 4
   const margins = 3 * 6
-  return Math.max(200, Math.floor(height - margins - controls - options - slider - pageBar))
+  return Math.max(200, Math.floor(height - margins - controls - options - pageBar))
 }
 
 type OrderRow = { id: string, initial: number }
@@ -689,6 +689,18 @@ function Scanner() {
   }
 
   function content(previewHeight: number) {
+    const adjusting = hasStrength(page?.edits?.mode) || page?.edits?.mode === 'erase'
+    const navHeight = adjusting && count > 1 ? 24 : 36
+    const navigation = <HStack spacing={3}>
+      {count > 1 ? <Button buttonStyle="plain" disabled={index === 0} action={() => select(pages[index - 1]?.id)}>
+        <Image systemName="arrowtriangle.left.fill" font={11} foregroundStyle={accent} frame={{ width: 40, height: navHeight }} />
+      </Button> : null}
+      <Text font={14} fontWeight="semibold" foregroundStyle={secondary} monospacedDigit lineLimit={1} minScaleFactor={0.75} frame={{ minWidth: adjusting && count === 1 ? 34 : 52, minHeight: navHeight }}
+        contentShape={{ type: 'rect' }} onLongPressGesture={count > 1 ? () => run(orderPages) : undefined}>{`${index + 1} / ${count}`}</Text>
+      {count > 1 ? <Button buttonStyle="plain" disabled={index === count - 1} action={() => select(pages[index + 1]?.id)}>
+        <Image systemName="arrowtriangle.right.fill" font={11} foregroundStyle={accent} frame={{ width: 40, height: navHeight }} />
+      </Button> : null}
+    </HStack>
     return (
       <VStack padding={{ horizontal: page ? 9 : 14, top: page ? 6 : Math.max(16, Math.min(128, (Device.screen.height - 480) * 0.28)), bottom: page ? 6 : 18 }} spacing={page ? 6 : 12}>
         {!page ? <VStack padding={20} spacing={24} background={<RoundedRectangle cornerRadius={22} fill={card} stroke={cardStroke} shadow={cardShadow} />}>
@@ -761,18 +773,14 @@ function Scanner() {
                   accessibilityLabel="删除当前页" background={<Circle fill={tile} />} />
               </VStack>
             </Button>
-            <Spacer />
-            <HStack spacing={3}>
-              {count > 1 ? <Button buttonStyle="plain" disabled={index === 0} action={() => select(pages[index - 1]?.id)}>
-                <Image systemName="arrowtriangle.left.fill" font={11} foregroundStyle={accent} frame={{ width: 40, height: 36 }} />
-              </Button> : null}
-              <Text font={14} fontWeight="semibold" foregroundStyle={secondary} monospacedDigit frame={{ minWidth: 52, minHeight: 36 }}
-                contentShape={{ type: 'rect' }} onLongPressGesture={count > 1 ? () => run(orderPages) : undefined}>{`${index + 1} / ${count}`}</Text>
-              {count > 1 ? <Button buttonStyle="plain" disabled={index === count - 1} action={() => select(pages[index + 1]?.id)}>
-                <Image systemName="arrowtriangle.right.fill" font={11} foregroundStyle={accent} frame={{ width: 40, height: 36 }} />
-              </Button> : null}
-            </HStack>
-            <Spacer />
+            {adjusting ? null : <Spacer />}
+            {adjusting ? <HStack spacing={8} frame={{ maxWidth: 'infinity', height: 44 }}>
+              {count === 1 ? navigation : null}
+              {page.edits?.mode === 'erase'
+                ? <Button title="手动擦除" systemImage="eraser" buttonStyle="borderless" action={() => run(() => startCrop(true))} />
+                : <FilterStrength key={`${page.id}:${page.edits?.mode}`} page={page} choose={filter} busy={busy} />}
+            </HStack> : navigation}
+            {adjusting ? null : <Spacer />}
             {directTouch ? <VStack frame={pageActionFrame} contentShape={{ type: 'rect' }}
               onTouchGesture={{ enabled: !!page.comparison, onEvent: compareTouch }}>
               {compareLabel}
@@ -782,17 +790,17 @@ function Scanner() {
           </HStack>
         </VStack> : null}
         {page ? <VStack spacing={7} padding={{ horizontal: 10, vertical: 8 }} background={<RoundedRectangle cornerRadius={18} fill={card} stroke={cardStroke} shadow={cardShadow} />}>
-          {count > 1 || page.edits?.mode === 'erase' ? <HStack>
-            {page.edits?.mode === 'erase' ? <Button title="手动擦除" systemImage="eraser" buttonStyle="borderless" action={() => run(() => startCrop(true))} /> : null}
-            <Spacer />
-            {count > 1 ? <Button buttonStyle="plain" action={() => { if (!lock.current) setAllPages(!allPages) }}>
+          {count > 1 ? <HStack spacing={4}>
+            {adjusting ? navigation : null}
+            <Spacer minLength={0} />
+            <Button buttonStyle="plain" action={() => { if (!lock.current) setAllPages(!allPages) }}>
               <HStack spacing={5} frame={{ minHeight: 24 }} contentShape={{ type: 'rect' }}>
                 <Image font={15} systemName={allPages ? 'checkmark.circle.fill' : 'circle'} foregroundStyle={allPages ? accent : 'secondary'} />
-                <Text font={13} fontWeight="medium" foregroundStyle={allPages ? accent : secondary}>应用到所有页</Text>
+                <Text font={13} fontWeight="medium" lineLimit={1} minScaleFactor={0.85} foregroundStyle={allPages ? accent : secondary}>应用到所有页</Text>
               </HStack>
-            </Button> : null}
+            </Button>
           </HStack> : null}
-          <FilterStrip key={page.id} page={page} choose={filter} busy={busy} />
+          <FilterStrip key={page.id} page={page} choose={filter} />
           <Rectangle fill={hairline} frame={{ height: 0.5 }} />
           <VStack frame={{ height: 46 }}>
             <GeometryReader>{({ size }: { size: Size }) => {
@@ -843,7 +851,7 @@ function Scanner() {
         ...(page ? { primaryAction: <Button tint={ink} action={() => run(() => exportPDF(store.value, 'share'))}><Image foregroundStyle={ink} systemName="square.and.arrow.up" /></Button> } : {})
       }} background={canvas} tint={ink}>
       {({ size }: { size: Size }) => <ScrollView>
-        {content(imageAreaHeight(size.height, count > 1, page?.edits?.mode))}
+        {content(imageAreaHeight(size.height, count > 1))}
       </ScrollView>}
     </GeometryReader>
   </NavigationStack>
