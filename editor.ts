@@ -38,25 +38,62 @@ function straightFrame(w,h){
  if(!Number.isFinite(det)||Math.abs(det)<1e-6)return null;
  const g=(cx*by-bx*cy)/det,t=(ax*cy-cx*ay)/det;
  const a=x1-x0+g*x1,b=x3-x0+t*x3,d=y1-y0+g*y1,e=y3-y0+t*y3;
- let u0=0,v0=0,u1=1,v1=1;
  if(automatic){
-  // Project the whole source into the rectified plane. Detected edges are guides, not crop bounds.
-  for(const [sx,sy] of whole){
-   const x=sx*(w-1),y=sy*(h-1),A=a-x*g,B=b-x*t,D=d-y*g,E=e-y*t;
-   const z=A*E-B*D;
-   if(!(z>0))return null;
-   const u=((x-x0)*E-(y-y0)*B)/z,v=((y-y0)*A-(x-x0)*D)/z;
-   u0=Math.min(u0,u);u1=Math.max(u1,u);v0=Math.min(v0,v);v1=Math.max(v1,v);
-  }
-  const minZ=1+Math.min(g*u0,g*u1)+Math.min(t*v0,t*v1);
-  const maxZ=1+Math.max(g*u0,g*u1)+Math.max(t*v0,t*v1);
-  if(!(minZ>0)||maxZ/minZ>2.6||rw*(u1-u0)>2*w||rh*(v1-v0)>2*h)return null;
+  const minZ=1+Math.min(g,0)+Math.min(t,0),maxZ=1+Math.max(g,0)+Math.max(t,0);
+  if(!(minZ>0)||maxZ/minZ>2.6)return null;
  }
- return {a,b,d,e,g,t,x0,y0,u0,v0,u1,v1,width:rw*(u1-u0)+1,height:rh*(v1-v0)+1};
+ return {a,b,d,e,g,t,x0,y0,width:rw+1,height:rh+1};
 }
-let paperArea=null;
+// Clean only runs connected to the outside of an observed paper edge. Do not
+// trim a fixed strip: a line of type or a stamp can be close to the margin.
+function cleanRim(pixels){
+ const {data,width:w,height:h}=pixels;
+ const lum=i=>(77*data[i]+150*data[i+1]+29*data[i+2])>>8;
+ for(let side=0;side<4;side++){
+  const c=edits.points[side],d=edits.points[(side+1)%4],horizontal=side%2===0;
+  const axis=horizontal?1:0,outer=side===1||side===2?1:0;
+  if(c[axis]===outer&&d[axis]===outer)continue;
+  const span=horizontal?w:h,depth=horizontal?h:w,limit=Math.max(2,Math.min(64,Math.ceil(depth*.018)));
+  if(depth<limit*3||span<16)continue;
+  const step=[w,-1,-w,1][side]*4;
+  const start=[0,w-1,(h-1)*w,0][side]*4,along=horizontal?4:w*4;
+  const ends=new Int16Array(span),ref=new Int16Array(span);
+  for(let u=0;u<span;u++){
+   const origin=start+u*along;
+   let best=0;
+   for(let v=limit+1;v<limit*2+1;v+=2){
+    const i=origin+step*v,l=lum(i);
+    if(l>best){best=l;ref[u]=v}
+   }
+   if(best<78)continue;
+   const cutoff=best-Math.max(8,best*.085);
+   let v=0;
+   while(v<=limit&&lum(origin+step*v)<cutoff)v++;
+   if(!v&&lum(origin)<best-5&&lum(origin+2*step)<cutoff){
+    v=2;while(v<=limit&&lum(origin+step*v)<cutoff)v++;
+   }
+   if(v>0&&v<=limit)ends[u]=v;
+  }
+  const radius=Math.max(3,Math.round(span*.009));
+  const support=new Int32Array(span+1);
+  for(let u=0;u<span;u++)support[u+1]=support[u]+(ends[u]?1:0);
+  for(let u=0;u<span;u++){
+   const stop=ends[u];if(!stop)continue;
+   const lo=Math.max(0,u-radius),hi=Math.min(span,u+radius+1);
+   if(support[hi]-support[lo]<(hi-lo)*.62)continue;
+   const wideLo=Math.max(0,u-5*radius),wideHi=Math.min(span,u+5*radius+1);
+   if(support[wideHi]-support[wideLo]<(wideHi-wideLo)*.32)continue;
+   const origin=start+u*along,sample=origin+ref[u]*step;
+   for(let v=0;v<stop;v++){
+    const i=origin+step*v;
+    const chroma=Math.max(data[i],data[i+1],data[i+2])-Math.min(data[i],data[i+1],data[i+2]);
+    if(chroma>55)continue;
+    data[i]=data[sample];data[i+1]=data[sample+1];data[i+2]=data[sample+2];
+   }
+  }
+ }
+}
 function geometry(limit){
- paperArea=null;
  const w=source.width,h=source.height,ctx=source.getContext('2d');
  const mapping=straightFrame(w,h);
  if(!mapping){
@@ -65,19 +102,15 @@ function geometry(limit){
   const thumb=document.createElement('canvas');thumb.width=W;thumb.height=H;
   const input=thumb.getContext('2d');input.drawImage(source,0,0,W,H);return input.getImageData(0,0,W,H);
  }
- const {a,b,d,e,g,t,x0,y0,u0,v0,u1,v1,width,height}=mapping;
+ const {a,b,d,e,g,t,x0,y0,width,height}=mapping;
  const k=Math.min(1,limit/Math.max(width,height),Math.sqrt(12582912/(width*height)));
  const W=Math.max(2,Math.round(width*k)),H=Math.max(2,Math.round(height*k));
  const src=ctx.getImageData(0,0,w,h).data,out=new ImageData(W,H),dst=out.data;
- const du=(u1-u0)/(W-1),dv=(v1-v0)/(H-1);
- if(edits.crop==='auto'){
-  const left=Math.round(-u0/du),top=Math.round(-v0/dv);
-  paperArea={left,top,width:Math.round((1-u0)/du)-left+1,height:Math.round((1-v0)/dv)-top+1};
- }
+ const du=1/(W-1),dv=1/(H-1);
  for(let y=0,i=0;y<H;y++){
-  const v=v0+y*dv,xx=b*v+x0,yy=e*v+y0,z=t*v+1;
+  const v=y*dv,xx=b*v+x0,yy=e*v+y0,z=t*v+1;
   for(let x=0;x<W;x++,i+=4){
-   const u=u0+x*du,inv=1/(g*u+z),X=(a*u+xx)*inv,Y=(d*u+yy)*inv;
+   const u=x*du,inv=1/(g*u+z),X=(a*u+xx)*inv,Y=(d*u+yy)*inv;
    if(X<-.5||Y<-.5||X>w-.5||Y>h-.5){dst[i]=dst[i+1]=dst[i+2]=dst[i+3]=255;continue}
    const l=X|0,m=Y|0,fx=Math.max(0,X-l),fy=Math.max(0,Y-m),A=4*(m*w+l),B=A+(l<w-1?4:0),C=A+(m<h-1?4*w:0),D=C+B-A;
    const wa=(1-fx)*(1-fy),wb=fx*(1-fy),wc=(1-fx)*fy,wd=fx*fy;
@@ -85,6 +118,7 @@ function geometry(limit){
    dst[i+3]=255;
   }
  }
+ if(edits.crop==='auto')cleanRim(out);
  return out;
 }
 function rectify(limit){
@@ -97,10 +131,7 @@ function paint(c,lines,w,h){
  for(const line of lines){if(!line.length)continue;c.beginPath();c.moveTo(line[0][0]*w,line[0][1]*h);for(const [x,y] of line)c.lineTo(x*w,y*h);c.stroke()}
  c.restore();
 }
-function documentColor(d,pitch,rowsInImage){
- // Keep the surroundings in their original colors instead of enhancing them as dark text.
- const {left:xStart,top:yStart,width:w,height:h}=paperArea??{left:0,top:0,width:pitch,height:rowsInImage};
- const start=yStart*pitch+xStart;
+function documentColor(d,w,h){
  const size=Math.max(12,Math.round(Math.min(w,h)/20)),cols=Math.ceil(w/size),rows=Math.ceil(h/size);
  const paper=new Float32Array(cols*rows*3),hist=new Uint32Array(256),stride=Math.max(1,Math.floor(size/32));
  // The brightest pixel can be glare. Use the bright, low-chroma paper samples in each tile.
@@ -108,7 +139,7 @@ function documentColor(d,pitch,rowsInImage){
   const x0=x*size,y0=y*size,x1=Math.min(w,x0+size),y1=Math.min(h,y0+size),t=3*(y*cols+x);
   hist.fill(0);let samples=0;
   for(let j=y0;j<y1;j+=stride)for(let k=x0;k<x1;k+=stride){
-   const i=(start+j*pitch+k)*4,r=d[i],g=d[i+1],b=d[i+2],l=(77*r+150*g+29*b)>>8;
+   const i=(j*w+k)*4,r=d[i],g=d[i+1],b=d[i+2],l=(77*r+150*g+29*b)>>8;
    if(l<92||Math.max(r,g,b)-Math.min(r,g,b)>Math.min(65,l*.32))continue;
    hist[l]++;samples++;
   }
@@ -117,7 +148,7 @@ function documentColor(d,pitch,rowsInImage){
   while(quantile<255&&(rank-=hist[quantile])>0)quantile++;
   let nr=0,ng=0,nb=0,n=0;
   for(let j=y0;j<y1;j+=stride)for(let k=x0;k<x1;k+=stride){
-   const i=(start+j*pitch+k)*4,r=d[i],g=d[i+1],b=d[i+2],l=(77*r+150*g+29*b)>>8;
+   const i=(j*w+k)*4,r=d[i],g=d[i+1],b=d[i+2],l=(77*r+150*g+29*b)>>8;
    if(Math.abs(l-quantile)>5||Math.max(r,g,b)-Math.min(r,g,b)>Math.min(65,l*.32))continue;
    nr+=r;ng+=g;nb+=b;n++;
   }
@@ -138,14 +169,14 @@ function documentColor(d,pitch,rowsInImage){
  const radius=Math.min(3,Math.max(1,Math.round(Math.min(w,h)/850)));
  const mono=new Uint8Array(w*h);
  for(let y=0,k=0;y<h;y++){
-  for(let x=0,i=(start+y*pitch)*4;x<w;x++,k++,i+=4)mono[k]=(77*d[i]+150*d[i+1]+29*d[i+2])>>8;
+  for(let x=0,i=y*w*4;x<w;x++,k++,i+=4)mono[k]=(77*d[i]+150*d[i+1]+29*d[i+2])>>8;
  }
  const row=new Float32Array(3*cols);
  for(let y=0,k=0;y<h;y++){
   const v=clamp((y+.5)/size-.5,rows-1),top=Math.floor(v),bot=Math.min(top+1,rows-1),fy=v-top;
   for(let i=0;i<row.length;i++)row[i]=white[top*row.length+i]*(1-fy)+white[bot*row.length+i]*fy;
   for(let x=0;x<w;x++,k++){
-   const i=(start+y*pitch+x)*4,u=clamp((x+.5)/size-.5,cols-1),left=Math.floor(u),right=Math.min(left+1,cols-1),fx=u-left;
+   const i=k*4,u=clamp((x+.5)/size-.5,cols-1),left=Math.floor(u),right=Math.min(left+1,cols-1),fx=u-left;
    const l=mono[k],near=(mono[x?k-1:k]+mono[x<w-1?k+1:k]+mono[y?k-w:k]+mono[y<h-1?k+w:k])*.25;
    const far=(mono[x>=radius?k-radius:k]+mono[x+radius<w?k+radius:k]+mono[y>=radius?k-w*radius:k]+mono[y+radius<h?k+w*radius:k])*.25;
    const detail=Math.max(-32,Math.min(10,(l-near)*.75+(l-far)*.68));
