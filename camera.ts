@@ -133,7 +133,7 @@ button svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.7
 #done{background:linear-gradient(145deg,#ffdf71,#ffc514);color:white;border-color:#ffdc5f}#done svg{stroke-width:2.4}
 footer{bottom:0;padding-bottom:max(24px,calc(env(safe-area-inset-bottom) + 14px));flex-direction:column;gap:17px;padding-top:32px;background:linear-gradient(transparent,#0006 52%,#0007)}
 nav{display:flex;gap:clamp(16px,5vw,25px);justify-content:center}nav button{display:flex;align-items:center;flex-direction:column;gap:7px;min-width:58px;font-size:12px;font-weight:500;white-space:nowrap;text-shadow:0 1px 5px #000}
-nav .round{width:50px;height:50px;position:relative}nav button.on .round{color:white}#torch.on .round{color:#ffdc58}#auto.on .round:after{content:'A';position:absolute;right:5px;bottom:5px;border-radius:50%;background:white;color:#282828;text-shadow:none;font:bold 10px/13px -apple-system,sans-serif;width:13px}
+nav .round{width:50px;height:50px;position:relative}nav button.on .round{color:white}#torch.on .round{color:#ffdc58}#auto.on .round:after,#torch.automatic .round:after{content:'A';position:absolute;right:5px;bottom:5px;border-radius:50%;background:white;color:#282828;text-shadow:none;font:bold 10px/13px -apple-system,sans-serif;width:13px}
 #bottom{position:relative;width:100%;display:grid;place-items:center;height:80px}
 #shutter{width:80px;height:80px;border:3px solid white;padding:4px;border-radius:50%;background:#0003}#shutter:after{content:'';display:block;width:100%;height:100%;border-radius:50%;background:white}#shutter:active:after{transform:scale(.91)}
 #recent{position:absolute;left:6px;bottom:7px;width:50px;height:64px;background:#111b;border:1.5px solid white;border-radius:7px;box-shadow:0 2px 8px #0005}#recent img{width:100%;height:100%;object-fit:contain;display:block;border-radius:6px}#count:empty{display:none}#count{position:absolute;top:-7px;right:-8px;min-width:21px;padding:0 5px;border-radius:12px;color:#161616;background:#ffda4a;font-size:12px;font-weight:600;line-height:21px}
@@ -186,16 +186,17 @@ body.reviewing>main,body.reviewing>header,body.reviewing>footer,body.reviewing>#
 #sheet article{background:#fafafaf2;color:#141414;border-radius:26px;padding:20px;min-width:min(300px,85vw);-webkit-backdrop-filter:blur(24px);backdrop-filter:blur(24px)}
 #sheet strong{font-size:18px}#question{display:block;color:#575757;font-size:14px;margin:6px 0 18px}#sheet div{display:flex;gap:10px}#sheet button{flex:1;background:#0000000c;border-radius:22px;font-weight:600;min-height:44px}#discard{color:#cb342c}
 @media(prefers-color-scheme:dark){#sheet article{background:#242424f2;color:white}#question{color:#ccc}#sheet button{background:#ffffff14}#discard{color:#ff857c}}
-#filters{position:absolute;bottom:calc(100% - 23px);display:grid;gap:2px;padding:6px;background:#25252bd4;color:white;border:1px solid #fff3;border-radius:24px;width:min(246px,88vw);box-shadow:0 7px 22px #0003;-webkit-backdrop-filter:blur(19px) saturate(165%);backdrop-filter:blur(19px) saturate(165%)}
-#filters button{display:flex;align-items:center;text-align:left;gap:14px;font-size:16px;min-height:44px;padding:0 17px;border-radius:17px;white-space:nowrap}#filters .on{background:#ffffff1a}
-#filters button:before{content:'';width:12px;height:6px;border:solid currentColor;border-width:0 0 2px 2px;transform:translateY(-2px) rotate(-45deg);visibility:hidden}#filters .on:before{visibility:visible}
-@media(max-height:460px){#filters{display:flex;justify-content:center;bottom:100%;width:auto;padding:4px}#filters button{font-size:14px;padding:0 10px;gap:0}#filters button:before{display:none}#filters .on{color:#ffdc58}}
+.shootMenu{position:absolute;bottom:calc(100% - 23px);display:grid;gap:2px;padding:6px;background:#25252bd4;color:white;border:1px solid #fff3;border-radius:24px;width:min(246px,88vw);box-shadow:0 7px 22px #0003;-webkit-backdrop-filter:blur(19px) saturate(165%);backdrop-filter:blur(19px) saturate(165%)}
+.shootMenu button{display:flex;align-items:center;text-align:left;gap:14px;font-size:16px;min-height:44px;padding:0 17px;border-radius:17px;white-space:nowrap}.shootMenu .on{background:#ffffff1a}
+.shootMenu button:before{content:'';width:12px;height:6px;border:solid currentColor;border-width:0 0 2px 2px;transform:translateY(-2px) rotate(-45deg);visibility:hidden}.shootMenu .on:before{visibility:visible}
+@media(max-height:460px){.shootMenu{display:flex;justify-content:center;bottom:100%;width:auto;padding:4px}.shootMenu button{font-size:14px;padding:0 10px;gap:0}.shootMenu button:before{display:none}.shootMenu .on{color:#ffdc58}}
 @media(max-height:460px){footer{gap:4px;padding-top:5px;padding-bottom:6px}#bottom{height:60px}#shutter{width:55px;height:55px}nav .round{width:42px;height:42px}nav button{gap:3px}#recent{width:40px;height:50px}}
 </style></head><body>
 <main><div id="frame"><video playsinline muted autoplay></video><svg id="outline" viewBox="0 0 1000 1000" preserveAspectRatio="none"><polygon id="edge"/></svg></div></main>
 <header><button id="cancel" class="round" aria-label="取消"><svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19"/></svg></button>
 <button id="done" class="round" aria-label="完成" hidden disabled><svg viewBox="0 0 24 24"><path d="M4 13l6 6L21 5"/></svg></button></header>
-<footer><section id="filters" hidden>${cameraLooks.map(item => `<button data-mode="${item.mode}">${item.title}</button>`).join('')}</section>
+<footer><section id="flashChoices" class="shootMenu" hidden><button data-flash="auto">自动</button><button data-flash="on">打开</button><button data-flash="off">关闭</button></section>
+<section id="filters" class="shootMenu" hidden>${cameraLooks.map(item => `<button data-mode="${item.mode}">${item.title}</button>`).join('')}</section>
 <nav>
 <button id="torch" disabled><span class="round"><svg viewBox="0 0 24 24"><path d="M14 2 4 14h7l-1 8 10-13h-7Z"/></svg></span><span id="torchText">闪光灯</span></button>
 <button id="filter"><span class="round"><svg viewBox="0 0 24 24"><circle cx="12" cy="7.8" r="5.6"/><circle cx="7.8" cy="15.6" r="5.6"/><circle cx="16.2" cy="15.6" r="5.6"/></svg></span><span id="filterText">滤镜</span></button>
@@ -232,10 +233,10 @@ const defaultMode='${defaultScanMode}';
 let epoch=0,starting=false,stream,track,timer,watchdog,auto=true,lit=false,busy=false,closed=true,mode=defaultMode,pages=0;
 let anchor=null,since=0,frames=0,latched=false,absent=0,holdUntil=0;
 const bridge=window.webkit.messageHandlers;
-const paused=()=>busy||closed||document.hidden||!$('#sheet').hidden||!$('#filters').hidden||!$('#review').hidden;
+const paused=()=>busy||switchingLight||!flashChoices.hidden||closed||document.hidden||!$('#sheet').hidden||!$('#filters').hidden||!$('#review').hidden;
 function reset(){anchor=null;frames=0;since=0}
 function release(){
- epoch++;starting=false;clearInterval(timer);clearTimeout(watchdog);reset();lit=false;$('#torch').classList.remove('on');$('#torch').setAttribute('aria-pressed','false');
+ epoch++;starting=false;clearInterval(timer);clearTimeout(watchdog);reset();lit=false;switchingLight=false;flashChoices.hidden=true;lightUI();
  if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;track=null;video.srcObject=null;
 }
 async function exit(action){
@@ -321,9 +322,16 @@ async function capture(automatic){
  if(paused()||video.readyState<2)return;
  busy=true;$('#shutter').disabled=true;$('#captureError').hidden=true;
  const full=document.createElement('canvas');
- let sending=false;
+ let sending=false,automaticLight=false;
+ const active=track;
  try{
+  if(flashMode==='auto'&&!torch.disabled&&needsFlash()){
+   automaticLight=await setLight(true);
+   if(automaticLight)await new Promise(r=>setTimeout(r,300));
+   if(closed||document.hidden||active!==track||video.readyState<2)return;
+  }
   drawVisible(full,4096);
+  if(automaticLight){await setLight(false);automaticLight=false}
   const points=locateDocument(full) ?? locate(full,small);
   if(automatic&&(!points||!anchor||distance(points,anchor)>.025)){return}
   const jpeg=full.toDataURL('image/jpeg',.95).split(',')[1];if(!jpeg)throw Error();
@@ -367,7 +375,9 @@ async function capture(automatic){
  }catch{
   auto=false;$('#auto').classList.remove('on');$('#auto').setAttribute('aria-label','快门，手动');
   captureError(sending?'第 '+(retaking?currentPage+1:pages+1)+' 页写入未确认，请核对后重拍。':'拍摄失败，请重新按快门。');
- }finally{full.width=full.height=1;busy=false;$('#shutter').disabled=!track;freeze(900)}
+ }finally{
+  if(automaticLight&&active===track)await setLight(false);
+  full.width=full.height=1;busy=false;$('#shutter').disabled=!track;freeze(900)}
 }
 async function start(){
  if(closed||document.hidden||stream||starting)return;
@@ -380,15 +390,75 @@ async function start(){
   stream=media;track=media.getVideoTracks()[0];track.onended=()=>{if(!closed&&request===epoch&&stream)fail()};video.srcObject=media;
   watchdog=setTimeout(()=>{if(video.readyState<2)fail()},6500);
   await video.play();if(request!==epoch||!stream||closed)return;layout();
-  $('#shutter').disabled=false;$('#torch').disabled=!track.getCapabilities?.().torch;
+  $('#shutter').disabled=false;
+  const capability=track.getCapabilities?.().torch;
+  torch.disabled=!(capability===true||Array.isArray(capability)&&capability.includes(true));
+  if(torch.disabled)flashMode='off';
+  if(flashMode==='on')await setLight(true);
+  if(request!==epoch||closed)return;
+  lightUI();
   timer=setInterval(check,145);
  }catch(e){if(request===epoch)fail(e.name)}
  finally{if(request===epoch)starting=false}
 }
-$('#torch').onclick=async()=>{if(!track)return;try{await track.applyConstraints({advanced:[{torch:!lit}]});lit=!lit;$('#torch').classList.toggle('on',lit);$('#torch').setAttribute('aria-pressed',String(lit));freeze(500)}catch{$('#torch').disabled=true}};
+const torch=$('#torch'),flashChoices=$('#flashChoices');
+let flashMode='off',switchingLight=false;
+function lightUI(){
+ torch.classList.toggle('on',lit);
+ torch.classList.toggle('automatic',flashMode==='auto');
+ torch.setAttribute('aria-pressed',String(lit));
+ for(const el of flashChoices.children){
+  const selected=el.dataset.flash===flashMode;
+  el.classList.toggle('on',selected);
+  if(selected)torch.setAttribute('aria-label','闪光灯，'+el.textContent);
+ }
+}
+async function setLight(enabled){
+ const active=track;
+ if(!active||torch.disabled||switchingLight)return false;
+ if(lit===enabled)return true;
+ switchingLight=true;
+ try{
+  await active.applyConstraints({advanced:[{torch:enabled}]});
+  if(track!==active)return false;
+  const state=active.getSettings?.().torch;
+  lit=typeof state==='boolean'?state:enabled;
+  if(lit!==enabled)throw Error();
+  return true;
+ }catch{
+  if(track===active){
+   lit=active.getSettings?.().torch??lit;
+   flashMode=lit?'on':'off';torch.disabled=!lit;
+   captureError(lit?'补光灯未能关闭，请点关闭重试。':'当前相机无法开启补光灯。');
+  }
+  return false;
+ }finally{if(track===active){switchingLight=false;lightUI()}}
+}
+function needsFlash(){
+ drawVisible(sample,96);
+ const w=sample.width,h=sample.height,p=sample.getContext('2d').getImageData(0,0,w,h).data;
+ // A dark desk around a bright document should not trigger a flash.
+ let total=0,bright=0;
+ for(let y=h>>2;y<h*.75;y++)for(let x=w>>2;x<w*.75;x++){
+  const i=4*(y*w+x);total++;
+  if(77*p[i]+150*p[i+1]+29*p[i+2]>=112*256)bright++;
+ }
+ return bright<total*.23;
+}
+torch.onclick=()=>{
+ if(busy||switchingLight||torch.disabled)return;
+ reset();$('#filters').hidden=true;flashChoices.hidden=!flashChoices.hidden;
+};
+for(const el of flashChoices.children)el.onclick=async()=>{
+ if(busy||switchingLight||torch.disabled)return;
+ flashChoices.hidden=true;$('#captureError').hidden=true;
+ const choice=el.dataset.flash;
+ if(await setLight(choice==='on')){flashMode=choice;lightUI()}
+ freeze(500);
+};
 $('#auto').onclick=()=>{auto=!auto;$('#auto').classList.toggle('on',auto);$('#auto').setAttribute('aria-label',auto?'快门，自动':'快门，手动');reset()};
-frame.onclick=()=>{$('#filters').hidden=true;freeze(300)};
-$('#filter').onclick=()=>{reset();$('#filters').hidden=!$('#filters').hidden};
+frame.onclick=()=>{flashChoices.hidden=true;$('#filters').hidden=true;freeze(300)};
+$('#filter').onclick=()=>{if(busy||switchingLight)return;reset();flashChoices.hidden=true;$('#filters').hidden=!$('#filters').hidden};
 function selectMode(value){
  mode=value;
  for(const el of document.querySelectorAll('[data-mode]')){
@@ -403,6 +473,7 @@ for(const el of document.querySelectorAll('[data-mode]'))el.onclick=()=>{
 };
 $('#cancel').onclick=()=>{
  if(busy)return;
+ flashChoices.hidden=true;
  if(retaking){cancelRetake();return}
  if(!pages)return exit('cancel');
  $('#filters').hidden=true;showDiscard();
@@ -694,7 +765,7 @@ $('#retake').onclick=()=>{
  $('#done').hidden=$('#recent').hidden=true;latched=false;freeze(600);
 };
 $('#recent').onclick=()=>reviewAction(async()=>{
- $('#filters').hidden=true;
+ flashChoices.hidden=$('#filters').hidden=true;
  if(!latest)throw Error();
  const rendered=await reviewRender(latest);displayReview(latest,rendered);
 });
@@ -740,7 +811,7 @@ window.addEventListener('resize',layout);video.addEventListener('resize',layout)
 window.addEventListener('pagehide',release);document.addEventListener('visibilitychange',()=>{if(document.hidden){release();$('#shutter').disabled=true;$('#torch').disabled=true;}else if(!stream&&!closed)start()});
 window.openScanner=()=>{
  if(!closed)return;
- closed=false;lastDelete=-Infinity;pages=0;currentPage=0;retaking=false;latched=false;absent=0;holdUntil=0;auto=true;selectMode(defaultMode);
+ closed=false;flashMode='off';lastDelete=-Infinity;pages=0;currentPage=0;retaking=false;latched=false;absent=0;holdUntil=0;auto=true;selectMode(defaultMode);
  clearLast();$('#captureError').hidden=true;$('#auto').classList.add('on');$('#count').textContent='';$('#auto').setAttribute('aria-label','快门，自动');
  $('#done').disabled=$('#shutter').disabled=$('#torch').disabled=true;
  $('#sheet').hidden=$('#filters').hidden=true;edge.removeAttribute('points');

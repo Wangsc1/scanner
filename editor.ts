@@ -330,22 +330,191 @@ function tableField(gray,w,h){
  }
  return {dx,dy,N};
 }
-function tableMesh(src,w,h,mapping,bounds,W,H){
+// Work in the grid-corrected view. Group ink into lines across overlapping
+// strips, excluding long rules and gaps between unrelated columns.
+function textGuides(gray,w,h){
+ const ink=new Uint8Array(w*h),threshold=new Uint8Array(w),r=Math.max(6,Math.round(w*.017));
+ for(let y=0;y<h;y++){
+  if(y%r===0){
+   threshold.fill(0);
+   for(let v=Math.max(0,y-r);v<Math.min(h,y+2*r);v+=3)for(let x=0;x<w;x++)threshold[x]=Math.max(threshold[x],gray[v*w+x]);
+  }
+  for(let x=0;x<w;x++)ink[y*w+x]=gray[y*w+x]<threshold[x]*.76?1:0;
+ }
+ const step=Math.max(5,Math.round(w/105)),strips=Math.floor(w/step),lines=[],active=[];
+ for(let k=1;k<strips-1;k++){
+  const left=(k-1)*step,end=left+step*3,peaks=[];
+  let first=-1,last=-1,black=0,solid=0;
+  for(let y=0;y<=h+1;y++){
+   let n=0;if(y<h)for(let x=left;x<end;x++)n+=ink[y*w+x];
+   if(n>=step*.42){
+    if(first<0)first=y;
+    last=y;black+=n;solid+=n>=step*2.7?1:0;
+   }else if(first>=0&&y-last>=2){
+    const height=last-first+1;
+    if(height>=6&&height<=step*4&&solid<=height*.22&&black>=height*step*.59&&black<height*step*1.95){
+     peaks.push({x:k,y:(first+last)/2,height});
+    }
+    first=-1;solid=black=0;
+   }
+  }
+  for(let i=active.length-1;i>=0;i--){
+   const path=active[i],tail=path[path.length-1],gap=k-tail.x;
+   if(gap>5){if(path.length>=6)lines.push(path);active.splice(i,1);continue}
+   let best=-1,err=Math.min(0.65*tail.height,step*.23*gap+2.25);
+   for(let j=0;j<peaks.length;j++){
+    const p=peaks[j];if(Math.abs(p.height-tail.height)>Math.max(4,tail.height*.58))continue;
+    const d=Math.abs(p.y-tail.y);if(d<err){best=j;err=d}
+   }
+   if(best>=0)path.push(peaks.splice(best,1)[0]);
+  }
+  for(const p of peaks)active.unshift([p]);
+ }
+ lines.push(...active);
+ const guides=[];
+ lines.sort((a,b)=>a[0].x-b[0].x);
+ for(let i=0;i<lines.length;i++){
+  const path=lines[i];if(path.length<4)continue;
+  for(let j=i+1;j<lines.length;j++){
+   const next=lines[j];if(next.length<4)continue;
+   const a=path[path.length-1],b=next[0],gap=b.x-a.x;
+   if(gap>8)break;
+   if(gap>=-4&&Math.abs(a.y-b.y)<Math.max(5,a.height*.68)&&Math.abs(a.height-b.height)<a.height*.8){
+    path.push(...next.filter(p=>p.x>a.x));next.length=0;
+   }
+  }
+  if(path.length<7)continue;
+  const lo=path[0].x,hi=path[path.length-1].x;
+  if(path.length<(hi-lo+1)*.68)continue;
+  const center=path.reduce((s,p)=>s+p.y,0)/path.length;
+  const height=path.reduce((s,p)=>s+p.height,0)/path.length;
+  if(height>step*3.4||path.some(p=>Math.abs(p.y-center)>height*1.6))continue;
+  if(hi-lo<Math.max(7,height*4/step))continue;
+  // Coefficients fitted offline on synthetically warped Chinese and mixed-script lines.
+  const values=path.map(p=>p.y-center);
+  const derivative=values.slice(1).map((v,i)=>v-values[i]);
+  const second=derivative.slice(1).map((v,i)=>v-derivative[i]);
+  const deviation=a=>{
+   const mean=a.reduce((s,v)=>s+v,0)/a.length;
+   return Math.sqrt(a.reduce((s,v)=>s+(v-mean)**2,0)/a.length);
+  };
+  const coherent=values.slice(1).reduce((s,v,i)=>s+Math.abs(v+values[i]),0)/(values.length-1);
+  const score=-2.16677-1.51537*deviation(values)+.17455*(Math.max(...values)-Math.min(...values))
+   -1.62815*deviation(derivative)-.83179*deviation(second)+3.88429*coherent;
+  if(score<.8)continue;
+  const coeff=[.15966,.34920,.27106,.16832,.05352];
+  const points=path.map((p,i)=>{
+   let dy=values[i]*coeff[0];
+   for(let j=1;j<coeff.length;j++)dy+=.5*coeff[j]*(values[Math.max(0,i-j)]+values[Math.min(values.length-1,i+j)]);
+   return {x:(p.x+.5)*step,dy};
+  });
+  guides.push({center,height,points});
+ }
+ return guides;
+}
+function alignText(gray,w,h,mesh){
+ const N=mesh?.N??97,dx=mesh?.dx??new Float32Array(N*N),dy=mesh?.dy??new Float32Array(N*N);
+ const image=mesh?new Uint8Array(w*h):gray;
+ if(mesh){
+  for(let y=0,p=0;y<h;y++)for(let x=0;x<w;x++,p++){
+   const u=x*(N-1)/(w-1),v=y*(N-1)/(h-1),j=Math.min(N-2,v|0),i=Math.min(N-2,u|0),k=j*N+i;
+   const a=u-i,b=v-j,wa=(1-a)*(1-b),wb=a*(1-b),wc=(1-a)*b,wd=a*b;
+   const X=x+w*(wa*dx[k]+wb*dx[k+1]+wc*dx[k+N]+wd*dx[k+N+1]);
+   const Y=y+h*(wa*dy[k]+wb*dy[k+1]+wc*dy[k+N]+wd*dy[k+N+1]);
+   image[p]=gray[Math.round(Y)*w+Math.round(X)]??255;
+  }
+ }
+ // Use the same reading direction when the page is turned sideways.
+ const sideways=edits.turns%2===1;
+ let upright=image;
+ if(sideways){
+  upright=new Uint8Array(w*h);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++)upright[x*h+y]=image[y*w+x];
+  [w,h]=[h,w];
+ }
+ const guides=textGuides(upright,w,h);
+ if(guides.length<2)return mesh;
+ const sum=new Float32Array(N*N),weight=new Float32Array(N*N);
+ let used=0;
+ for(const {points,center,height} of guides){
+  const lo=points[0].x,hi=points[points.length-1].x;
+  const amp=Math.max(...points.map(p=>Math.abs(p.dy)));
+  if(amp<1.2)continue;
+  // Require a coherent run of neighboring baselines, not a signature or a single glyph.
+  const near=guides.some(g=>Math.abs(g.center-center)<height*9&&Math.abs(g.center-center)>height*.7&&Math.min(hi,g.points[g.points.length-1].x)-Math.max(lo,g.points[0].x)>(hi-lo)*.45);
+  if(!near||hi-lo<height*5)continue;
+  used++;
+  for(let x=1,pos=0;x<N-1;x++){
+   const X=x*(w-1)/(N-1),margin=Math.max(0,lo-X,X-hi);
+   if(margin>height*3.5)continue;
+   while(pos<points.length-2&&points[pos+1].x<X)pos++;
+   const p=points[pos],q=points[pos+1],shift=p.dy+(q.dy-p.dy)*clamp((X-p.x)/(q.x-p.x),1);
+   for(let y=1;y<N-1;y++){
+    const Y=y*(h-1)/(N-1),dist=Math.abs(Y-center)/height;
+    if(dist>5)continue;
+    const k=y*N+x,t=Math.min(1,(hi-lo)/(w*.36))/(1+dist*dist);
+    sum[k]+=t*shift*clamp(1-Math.max(0,margin/height-1.6)/1.9,1);weight[k]+=t;
+   }
+  }
+ }
+ if(used<2)return mesh;
+ const delta=new Float32Array(N*N);
+ for(let i=0;i<sum.length;i++)delta[i]=sum[i]/Math.max(.13,weight[i])/(h-1);
+ // Bound shear between nearby characters and lock the page perimeter.
+ for(const stride of [N,1])for(let q=0;q<N;q++){
+  const start=stride===1?q*N:q,end=start+(N-1)*stride;
+  const limit=(stride===1 ? .13*w/h : .105)/(N-1);
+  for(let i=start+stride;i<end;i+=stride)delta[i]=Math.max(delta[i-stride]-limit,Math.min(delta[i-stride]+limit,delta[i]));
+  for(let i=end-stride;i>start;i-=stride)delta[i]=Math.max(delta[i+stride]-limit,Math.min(delta[i+stride]+limit,delta[i]));
+ }
+ for(let j=1;j<N-1;j++)for(let i=1;i<N-1;i++){
+  const k=j*N+i,value=(delta[k]*4+delta[k-1]+delta[k+1]+delta[k-N]+delta[k+N])/8;
+  if(sideways)dx[i*N+j]+=value;else dy[k]+=value;
+ }
+ return {N,dx,dy};
+}
+// A nick or fold along the rim does not imply the same bend across every printed line.
+// Keep the full traced edge at the boundary, blending only its low-frequency trend inward.
+function pageTrend(bounds){
+ return bounds.map(line=>{
+  if(!line)return null;
+  const n=line.length,r=Math.max(2,Math.round(n*.09)),prefix=new Float64Array(n+1);
+  let smooth=line;
+  for(let pass=0;pass<2;pass++){
+   for(let i=0;i<n;i++)prefix[i+1]=prefix[i]+smooth[i];
+   smooth=line.map((v,i)=>{
+    const a=Math.max(0,i-r),b=Math.min(n,i+r+1);
+    return (prefix[b]-prefix[a])/(b-a);
+   });
+  }
+  let amplitude=0;
+  for(let i=0;i<n;i++)amplitude=Math.max(amplitude,Math.abs(smooth[i]-line[i]));
+  return amplitude>.002?{smooth,reach:Math.max(.09,amplitude*9)}:null;
+ });
+}
+function edgeOffset(line,trend,i,depth){
+ if(!line)return 0;
+ if(!trend)return line[i];
+ const t=Math.min(1,depth/trend.reach);
+ return line[i]+(trend.smooth[i]-line[i])*t*t*(3-2*t);
+}
+function tableMesh(src,w,h,mapping,bounds,trend,W,H){
  if(Math.min(W,H)<300)return null;
  const scale=Math.min(1,1100/Math.max(W,H)),cols=Math.round(W*scale),rows=Math.round(H*scale);
  const gray=new Uint8Array(cols*rows),[top,right,bottom,left]=bounds;
  const {a,b,d,e,g,t,x0,y0}=mapping;
  for(let j=0,k=0;j<rows;j++){
-  const v=j/(rows-1),y=Math.round(v*(H-1)),L=left?left[y]:0,R=right?right[y]:0;
+  const v=j/(rows-1),y=Math.round(v*(H-1));
   for(let i=0;i<cols;i++,k++){
    const u=i/(cols-1),x=Math.round(u*(W-1));
-   const U=L+u*(1+R-L),V=v+(top?top[x]*(1-v):0)+(bottom?bottom[x]*v:0);
+   const U=u+edgeOffset(left,trend[3],y,u)*(1-u)+edgeOffset(right,trend[1],y,1-u)*u,
+    V=v+edgeOffset(top,trend[0],x,v)*(1-v)+edgeOffset(bottom,trend[2],x,1-v)*v;
    const z=1+g*U+t*V,X=Math.round((a*U+b*V+x0)/z),Y=Math.round((d*U+e*V+y0)/z);
    const idx=4*(Y*w+X);
    gray[k]=X<0||Y<0||X>=w||Y>=h?255:(77*src[idx]+150*src[idx+1]+29*src[idx+2])>>8;
   }
  }
- return tableField(gray,cols,rows);
+ return alignText(gray,cols,rows,tableField(gray,cols,rows));
 }
 function geometry(limit){
  const w=source.width,h=source.height,ctx=source.getContext('2d');
@@ -369,14 +538,16 @@ function geometry(limit){
   bounds=verifySeams(src,w,h,mapping,registerEdges(edges));
  }
  const [top,right,bottom,left]=bounds;
- const mesh=edits.crop==='auto'||fullSheet?tableMesh(src,w,h,mapping,bounds,W,H):null;
+ const trend=pageTrend(bounds);
+ const mesh=edits.crop==='auto'||fullSheet?tableMesh(src,w,h,mapping,bounds,trend,W,H):null;
  const size=mesh?mesh.N:0;
  for(let y=0,i=0;y<H;y++){
-  const v=y*dv,L=left?left[y]:0,R=right?right[y]:0;
+  const v=y*dv;
   const row=v*(size-1),j=Math.min(size-2,row|0),blend=row-j;
   for(let x=0;x<W;x++,i+=4){
    const u=x*du;
-   let U=L+u*(1+R-L),V=v+(top?top[x]*(1-v):0)+(bottom?bottom[x]*v:0);
+   let U=u+edgeOffset(left,trend[3],y,u)*(1-u)+edgeOffset(right,trend[1],y,1-u)*u,
+    V=v+edgeOffset(top,trend[0],x,v)*(1-v)+edgeOffset(bottom,trend[2],x,1-v)*v;
    if(mesh){
     const col=u*(size-1),m=Math.min(size-2,col|0),fx=col-m,k=j*size+m;
     const wa=(1-fx)*(1-blend),wb=fx*(1-blend),wc=(1-fx)*blend,wd=fx*blend;
