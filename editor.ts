@@ -1296,12 +1296,29 @@ function cleanGrid(d,w,h,axes,mask){
   const along=vertical?w:1,across=vertical?1:w,depth=vertical?w:h,flag=vertical?8:4;
   for(const {mid,low,high} of axes[+vertical]){
    if(mid<=radius||mid+radius>=depth-1)continue;
-   const intersections=axes[vertical?0:1].filter(l=>l.mid>=low-radius&&l.mid<=high+radius&&mid>=l.low-radius&&mid<=l.high+radius);
+   // Trace short ends missed by the opening only while ink continues.
+   function reaches(at,start,stop,offset,step,normal){
+    const edge=Math.min(stop,Math.max(start,at));
+    if(Math.abs(at-edge)<=radius)return true;
+    if(Math.abs(at-edge)>Math.ceil(64*unit))return false;
+    const sign=at>edge?1:-1;
+    for(let i=edge;i!==at;i+=sign){
+     let hit=false;
+     for(let q=-radius+1;q<radius;q++){
+      const k=4*(i*step+(offset+q)*normal);
+      if(Math.max(d[k],d[k+1],d[k+2])<158){hit=true;break}
+     }
+     if(!hit)return false;
+    }
+    return true;
+   }
+   const intersections=axes[vertical?0:1].filter(l=>l.mid>radius&&l.mid+radius<(vertical?h:w)-1&&
+    reaches(l.mid,low,high,mid,along,across)&&reaches(mid,l.low,l.high,l.mid,across,along));
    if(intersections.length<2)continue;
    const lo=intersections[0].mid,hi=intersections[intersections.length-1].mid;
    if(hi-lo<.22*(vertical?h:w))continue;
    const centers=[],widths=[],points=new Float32Array(hi-lo+1),weight=new Float32Array(hi-lo+1);
-   let opened=0;
+   let opened=0,blank=0;
    for(let x=lo;x<=hi;x++){
     const base=x*along+mid*across;
     let peak=0,dist=Infinity;
@@ -1317,24 +1334,38 @@ function cleanGrid(d,w,h,axes,mask){
       const q=base+j*across;
       if(d[4*q+1]<110&&Math.abs(j)<dist){peak=j;dist=Math.abs(j)}
      }
-     if(dist===Infinity)continue;
+     if(dist===Infinity){
+      let white=true;
+      for(let j=-radius;j<=radius;j++)if(d[4*(base+j*across)+1]<190){white=false;break}
+      if(white)blank++;
+      continue;
+     }
     }
     let first=peak,last=peak;
     while(first>-radius&&d[4*(base+(first-1)*across)+1]<168)first--;
     while(last<radius&&d[4*(base+(last+1)*across)+1]<168)last++;
+    // A soft pixel between the two shoulders of a thin rule is not a gap.
+    if(direct&&first>1-radius&&d[4*(base+(first-1)*across)+1]<204&&(mask[base+(first-2)*across]&flag))first-=2;
+    if(direct&&last<radius-1&&d[4*(base+(last+1)*across)+1]<204&&(mask[base+(last+2)*across]&flag))last+=2;
     if(first===-radius||last===radius||last-first>unit*5)continue;
-    let ink=0,moment=0,black=0,safe=true;
+    // A colored fringe should not split a black rule. Require a neutral core;
+    // reject a colored stroke across the center even on a dark background.
+    let ink=0,moment=0,black=0,neutral=0,safe=true;
     for(let j=first;j<=last;j++){
      const k=4*(base+j*across),a=d[k],b=d[k+1],c=d[k+2];
-     if(Math.max(a,b,c)-Math.min(a,b,c)>36){safe=false;break}
+     const chroma=Math.max(a,b,c)-Math.min(a,b,c);
+     if(chroma>92||chroma>36&&Math.abs(2*j-first-last)<(last-first)*.3){safe=false;break}
+     if(chroma<=36)neutral=Math.max(neutral,255-Math.max(a,b,c));
      const value=255-b;ink+=value;moment+=value*j;black=Math.max(black,value);
     }
-    if(!safe||black<186||ink<255*.88*unit||ink>255*4.5*unit)continue;
+    if(!safe||neutral<115||black<125||ink<255*.82*unit||ink>255*5.25*unit)continue;
     if(direct)opened++;
     const pos=mid+moment/ink;
     points[x-lo]=pos;weight[x-lo]=ink/255;centers.push(pos);widths.push(ink/255);
    }
-   if(opened<.55*(hi-lo)||centers.length<.78*(hi-lo))continue;
+   // Score measured strokes on either side of a blank gap, without drawing in it.
+   const observed=hi-lo-Math.min(blank,(hi-lo)*.25);
+   if(opened<.55*(hi-lo)||centers.length<.78*observed)continue;
    centers.sort((a,b)=>a-b);widths.sort((a,b)=>a-b);
    const n=centers.length,axis=centers[n>>1],thick=widths[n>>1];
    if(centers[Math.floor(n*.95)]-centers[Math.floor(n*.05)]>unit*4.5||widths[Math.floor(n*.9)]>1.55*thick)continue;
@@ -1377,7 +1408,7 @@ function cleanGrid(d,w,h,axes,mask){
   let safe=true;
   for(let j=-jointSize;j<=jointSize&&safe;j++)for(let i=-jointSize;i<=jointSize;i++){
    const k=4*((y+j)*w+x+i);
-   if(Math.max(d[k],d[k+1],d[k+2])-Math.min(d[k],d[k+1],d[k+2])>36||
+   if(Math.max(d[k],d[k+1],d[k+2])-Math.min(d[k],d[k+1],d[k+2])>92||
       (Math.min(Math.abs(i),Math.abs(j))>=jointSize-1&&d[k+1]<160)){safe=false;break}
   }
   function arm(line,at,sign,expected){
@@ -1414,7 +1445,7 @@ function cleanGrid(d,w,h,axes,mask){
     while(x<width.length&&!width[x])x++;
     const first=x;
     while(x<width.length&&width[x])x++;
-    if(x-first<blend)continue;
+    if(x-first<blend&&!atJoint(first)&&!atJoint(x-1))continue;
     const start=atJoint(first)?0:Math.ceil(2*unit);
     const end=atJoint(x-1)?0:Math.ceil(2*unit);
     for(let i=first;i<x;i++){
@@ -1423,14 +1454,15 @@ function cleanGrid(d,w,h,axes,mask){
      const base=4*((i+lo)*stride+mid*step);
      for(let j=-radius;j<=radius;j++){
       const k=base+4*j*step;
-      if(Math.max(d[k],d[k+1],d[k+2])-Math.min(d[k],d[k+1],d[k+2])>36)continue;
+      const chroma=Math.max(d[k],d[k+1],d[k+2])-Math.min(d[k],d[k+1],d[k+2]);
+      if(chroma>92||chroma>36&&Math.abs(mid+j-center[i])>width[i]*.5+1.5)continue;
       if(d[k+1]<210&&Math.abs(mid+j-center[i])>width[i]*.5+1){
-       if(d[k+1]<145||Math.abs(j)>4*unit||mask[k/4]>=4)continue;
+       if(d[k+1]<118||Math.abs(j)>4*unit||mask[k/4]>=4||chroma>15)continue;
        // Do not bleach a faint parallel rule or the edge of nearby type.
        let related=false;
        for(let n=Math.max(-blend,-i);n<=Math.min(blend,width.length-1-i);n++){
         const v=d[k+4*n*stride+1];
-        if(v<145||v<210&&Math.abs(n)===blend){related=true;break}
+        if(v<118||v<210&&Math.abs(n)===blend){related=true;break}
        }
        if(related)continue;
       }
@@ -1445,6 +1477,7 @@ function cleanGrid(d,w,h,axes,mask){
    const horiz=(!i||(i<0?left:right))?clamp(a.target*.5+.5-Math.abs(y+j-a.axis),1):0;
    const vert=(!j||(j<0?top:bottom))?clamp(b.target*.5+.5-Math.abs(x+i-b.axis),1):0;
    const k=4*((y+j)*w+x+i);
+   if(Math.min(Math.abs(i),Math.abs(j))>3*unit&&Math.max(d[k],d[k+1],d[k+2])-Math.min(d[k],d[k+1],d[k+2])>36)continue;
    d[k]=d[k+1]=d[k+2]=255*(1-Math.max(horiz,vert));
   }
  }

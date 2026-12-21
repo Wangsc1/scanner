@@ -1,7 +1,7 @@
 {
   "name": "scanner",
   "localizedNames": {"zh":"scanner","en":"scanner"},
-  "version": "1.21.1",
+  "version": "1.21.2",
   "description": "连续拍摄文稿或从相册导入图片，自动识别纸张边缘并拉正。支持四角校正、智能高清、手动擦除和多页排序。可在本机识别、校对并复制中英文，或将整份文稿导出为 A4 PDF。",
   "localizedDescriptions": {},
   "icon": "doc.viewfinder",
