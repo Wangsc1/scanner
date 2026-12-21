@@ -2,7 +2,7 @@
   "name": "scanner",
   "localizedNames": {"zh":"scanner","en":"scanner"},
   "version": "1.17.5",
-  "description": "主页高清缩放、离线文稿分割、曲边精定位、文字行与表格校正、自动补光、多页拍照预览与重拍、智能高清白底黑字、连续拍照，支持导入图片、四角校正、旋转、十种本地滤镜和点按或长按对比。导出多页 A4 PDF，识别并校对中英文，复制单页或全文。",
+  "description": "连续拍摄文稿或从相册导入图片，自动识别纸张边缘并拉正。支持四角校正、智能高清、手动擦除和多页排序。可在本机识别、校对并复制中英文，或将整份文稿导出为 A4 PDF。",
   "localizedDescriptions": {},
   "icon": "doc.viewfinder",
   "color": "rgba(0, 125, 112,1)",
