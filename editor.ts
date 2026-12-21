@@ -419,7 +419,64 @@ function textGuides(gray,w,h){
   });
   guides.push({center,height,points,span:(hi-lo)*step,score});
  }
- return guides;
+ return {fragments:guides,lines:traceRows(guides,ink,w,h,step)};
+}
+// Re-track complete baselines through short gaps. A comma or a short Latin
+// letter is not the top or bottom of a full line of text.
+function traceRows(guides,ink,w,h,step){
+ const rows=[];
+ for(const seed of guides.slice().sort((a,b)=>b.span-a.span)){
+  const {height,points}=seed;
+  if(seed.span<w*.23||height<7)continue;
+  const middle=points[points.length>>1],start=middle.x,cy=middle.dy+seed.center;
+  if(rows.some(r=>r.points.some(p=>p.x===start&&Math.abs(p.dy+r.center-cy)<.65*height)))continue;
+  function follow(sign){
+   let y=cy,gap=0,slope=0;
+   const path=[];
+   for(let x=start;x>=step&&x<w-step;x+=sign*step){
+    const lo=Math.max(0,Math.round(y-height*.78)),hi=Math.min(h-1,Math.round(y+height*.78));
+    const left=Math.max(0,Math.round(x-step*1.55)),right=Math.min(w,Math.round(x+step*1.55));
+    let top=hi,bottom=lo,total=0,rules=0;
+    for(let j=lo;j<=hi;j++){
+     let n=0;
+     for(let i=left;i<right;i++)n+=ink[j*w+i];
+     if(n>=2){top=Math.min(top,j);bottom=j;total+=n}
+     if(n>=(right-left)*.94)rules++;
+    }
+    const mid=(top+bottom)/2,depth=bottom-top+1;
+    if(depth<height*.74||depth>height*1.36||total<height*step*.45||rules>height*.24||Math.abs(mid-y)>height*.31){
+     if(++gap*step>height*1.7)break;
+     y+=slope;continue;
+    }
+    const last=path[path.length-1];
+    if(last)slope=.55*slope+.45*Math.max(-step*.15,Math.min(step*.15,(mid-last.dy)/(gap+1)));
+    path.push({x,dy:mid});gap=0;y=mid+slope;
+   }
+   return path;
+  }
+  const a=follow(-1).reverse(),b=follow(1);
+  if(a.length&&b.length&&a[a.length-1].x===b[0].x)b.shift();
+  const path=a.concat(b);
+  if(path.length<14)continue;
+  const span=path[path.length-1].x-path[0].x;
+  if(span<Math.max(w*.36,seed.span*.92)||path.length*step<span*.76)continue;
+  const center=path.reduce((s,p)=>s+p.dy,0)/path.length;
+  for(const p of path)p.dy-=center;
+  const smooth=path.map(({x},i)=>{
+   let sum=0,weight=0;
+   for(let j=Math.max(0,i-4);j<=Math.min(path.length-1,i+4);j++){
+    const t=Math.max(0,5-Math.abs(x-path[j].x)/step);
+    sum+=t*path[j].dy;weight+=t;
+   }
+   return {x,dy:sum/weight};
+  });
+  rows.push({points:smooth,center,height,span,score:seed.score,tracked:true});
+ }
+ if(rows.length<3)return guides;
+ return rows.concat(guides.filter(g=>!rows.some(r=>{
+  const p=g.points[g.points.length>>1];
+  return r.points.some(q=>Math.abs(p.x-q.x)<=step&&Math.abs(p.dy+g.center-q.dy-r.center)<.6*g.height);
+ })));
 }
 // A tilted baseline is not a bend. Compare only the residuals over the same span.
 function detrend(points,tilt=0){
@@ -482,7 +539,8 @@ function alignText(gray,w,h,mesh,original,axes){
   }
   [w,h]=[h,w];
  }
- const guides=(mesh?textGuides(upright,w,h):original).filter(l=>{
+ const lines=mesh?textGuides(upright,w,h).lines:original;
+ const guides=lines.filter(l=>{
   if(l.score<.8||l.span<Math.max(w*.10,l.height*5))return false;
   // In a narrow column the observable part of a curve may be nearly linear.
   l.local=l.span<w*.2;
@@ -519,6 +577,19 @@ function alignText(gray,w,h,mesh,original,axes){
   }
  }
  if(used<2)return mesh;
+ // Do not let a curved paragraph bend the straight lines just above or below it.
+ for(const line of lines){
+  if(!line.tracked||detrend(line.points,1)>.72)continue;
+  const lo=line.points[0].x,hi=lo+line.span;
+  for(let y=1;y<N-1;y++){
+   const dist=Math.abs(y*(h-1)/(N-1)-line.center)/line.height;
+   if(dist>1.5)continue;
+   for(let x=1;x<N-1;x++){
+    const X=x*(w-1)/(N-1);
+    if(X>=lo&&X<=hi)weight[y*N+x]+=2*(1-dist/1.5);
+   }
+  }
+ }
  const delta=new Float32Array(N*N);
  for(let i=0;i<sum.length;i++)delta[i]=sum[i]/Math.max(.085,weight[i])/(h-1);
  // Text below a ruled section must not pull the last ruled line down with it.
@@ -687,10 +758,10 @@ function tableMesh(src,w,h,mapping,W,H){
  const sideways=edits.turns%2===1;
  const upright=sideways?new Uint8Array(plane.length):plane;
  if(sideways)for(let y=0;y<rows;y++)for(let x=0;x<cols;x++)upright[x*rows+y]=plane[y*cols+x];
- const guides=textGuides(upright,sideways?rows:cols,sideways?cols:rows);
+ const {fragments,lines:guides}=textGuides(upright,sideways?rows:cols,sideways?cols:rows);
  for(const l of guides)checks.push({vertical:sideways,points:l.points.map(p=>({x:p.x,dy:p.dy+l.center}))});
  const grid=flatGrid(lines,cols,rows)??tableField(lines,cols,rows)??
-  (edits.crop==='auto'?textSkew(guides,sideways?rows:cols,sideways?cols:rows,sideways):null);
+  (edits.crop==='auto'?textSkew(fragments,sideways?rows:cols,sideways?cols:rows,sideways):null);
  const stable=keepMesh(grid,null,checks,cols,rows);
  const combined=alignText(plane,cols,rows,stable,guides,lines);
  if(combined===stable)return stable;
