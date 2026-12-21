@@ -180,6 +180,7 @@ nav .round{width:50px;height:50px;position:relative}nav button.on .round{color:w
 #bottom{position:relative;width:100%;display:grid;place-items:center;height:80px}
 #shutter{width:80px;height:80px;border:3px solid white;padding:4px;border-radius:50%;background:#0003}#shutter:after{content:'';display:block;width:100%;height:100%;border-radius:50%;background:white}#shutter:active:after{transform:scale(.91)}
 #recent{position:absolute;left:6px;bottom:7px;width:50px;height:64px;background:#111b;border:1.5px solid white;border-radius:7px;box-shadow:0 2px 8px #0005}#recent img{width:100%;height:100%;object-fit:contain;display:block;border-radius:6px}#count:empty{display:none}#count{position:absolute;top:-7px;right:-8px;min-width:21px;padding:0 5px;border-radius:12px;color:#161616;background:#ffda4a;font-size:12px;font-weight:600;line-height:21px}
+#recent img:not([src]),#recent img[src]+span{display:none}
 #captureError{position:absolute;top:calc(env(safe-area-inset-top) + 70px);left:50%;transform:translateX(-50%);width:max-content;max-width:85vw;border-radius:14px;padding:10px 14px;background:#151515e6;color:white;font-size:14px;z-index:2;pointer-events:none}
 #fly{position:absolute;inset:0;pointer-events:none;z-index:1;opacity:0;object-fit:contain;transform-origin:top left}
 #review{position:absolute;inset:0;z-index:3;isolation:isolate;contain:layout paint;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:12px;background:radial-gradient(ellipse at 12% 100%,#e0e4eb,transparent 58%),linear-gradient(160deg,#f3f4f8,#e8e9ee 63%,#f4f5f8);color:#141416;padding:max(12px,env(safe-area-inset-top)) env(safe-area-inset-right) max(16px,env(safe-area-inset-bottom)) env(safe-area-inset-left);--glass:#ffffff75;--rim:#ffffffee;--shadow:#26334824;--line:#11162422;--glint:#ffffffbf;--active:#50556119;--menu:#f8f9fbee;--solid:#f5f5f7}
@@ -268,7 +269,7 @@ button .boltIcon{display:block;width:21px;height:21px;flex:none;fill:currentColo
  </g>
 </svg></span><span id="autoText">快门</span></button>
 </nav>
-<div id="bottom"><button id="recent" aria-label="查看最近一页" hidden><img alt=""><span id="count"></span></button><button aria-label="拍照" id="shutter" disabled></button></div></footer>
+<div id="bottom"><button id="recent" aria-label="查看最近一页" hidden><img alt=""><span>查看</span><span id="count"></span></button><button aria-label="拍照" id="shutter" disabled></button></div></footer>
 <div id="captureError" role="alert" hidden></div>
 <img id="fly" alt=""><section id="review" hidden>
  <div id="reviewTop">
@@ -297,7 +298,8 @@ ${detector}
 const $=q=>document.querySelector(q),video=$('video'),edge=$('#edge'),small=document.createElement('canvas'),frame=$('#frame');
 const defaultMode='${defaultScanMode}';
 let epoch=0,starting=false,stream,track,timer,watchdog,auto=true,lit=false,busy=false,closed=true,mode=defaultMode,pages=0;
-let anchor=null,since=0,frames=0,latched=false,absent=0,holdUntil=0;
+let anchor=null,since=0,frames=0,latched=false,absent=0,holdUntil=0,flashMisses=0;
+const flashLimit=2,flashHint='补光后未能对准，请按快门手动拍摄，或移开纸张后再试。';
 let sessionId=0,token=0,pageIds=[],uncertain=false,interruption=null;
 const bridge=window.webkit.messageHandlers;
 async function requestHost(name,body){
@@ -345,7 +347,7 @@ function finishBusy(delay){
  if(uncertain){
   // Neither the write nor the receipt could be confirmed. Only the native
   // session is authoritative; never write again using the old page order.
-  release();clearLast();retaking=false;
+  release();clearLast();retaking=false;shutterUI();
   $('#shutter').disabled=torch.disabled=true;$('#done').hidden=$('#done').disabled=false;
   captureError('无法核对拍摄页，请点右上角完成，返回后核对已收录的页面。');
  }else if(interrupted==='denied')exit('denied');
@@ -442,6 +444,7 @@ function showResult(full,points,mode){
  const edits={points:points||[[0,0],[1,0],[1,1],[0,1]],crop:points?'auto':'checked',mode,turns:0};
  const pixels=reviewPixels(source,edits,960);out.width=pixels.width;out.height=pixels.height;out.getContext('2d').putImageData(pixels,0,0);
  const url=out.toDataURL('image/jpeg',.88),recent=$('#recent'),fly=$('#fly');
+ if(url==='data:,')throw Error();
  $('#recent img').src=fly.src=url;recent.hidden=false;
  if(fly.animate&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
   const box=recent.getBoundingClientRect(),width=innerWidth*.76,height=innerHeight*.65;
@@ -451,10 +454,12 @@ function showResult(full,points,mode){
  }
  source.width=out.width=1;
 }
-function clearLast(){
- closeReview();latest=null;releasePreview();
+function clearPreview(){
+ closeReview();releasePreview();
  for(const el of document.querySelectorAll('#recent img,#fly'))el.removeAttribute('src');
- $('#review').hidden=$('#recent').hidden=$('#done').hidden=true;
+}
+function clearLast(){
+ clearPreview();latest=null;$('#recent').hidden=$('#done').hidden=true;
 }
 function distance(a,b){return Math.max(...a.map(([x,y],i)=>Math.hypot(x-b[i][0],y-b[i][1])))}
 function freeze(t){reset();holdUntil=performance.now()+t}
@@ -465,7 +470,10 @@ function check(){
  const now=performance.now(),p=paperCorners(sample.getContext('2d').getImageData(0,0,sample.width,sample.height).data,sample.width,sample.height,true);
  if(p)edge.setAttribute('points',p.map(([x,y])=>[x*1000,y*1000]).join(' '));else edge.removeAttribute('points');
  if(!p){
-  if(++absent>=5)latched=false;
+  if(++absent>=5){
+   if(flashMisses&&$('#captureError').textContent===flashHint)$('#captureError').hidden=true;
+   latched=false;flashMisses=0;
+  }
   reset();return;
  }
  absent=0;
@@ -476,8 +484,7 @@ function check(){
   const X=visible.left+x*visible.width,Y=visible.top+y*visible.height;
   return X<0||Y<0||X>innerWidth||Y>innerHeight;
  })){reset();return}
- if(!auto){reset();return}
- if(latched){reset();return}
+ if(!autoEnabled()||latched||flashMode==='auto'&&flashMisses>=flashLimit){reset();return}
  if(!anchor||distance(anchor,p)>.019){anchor=p;since=now;frames=1;return}
  frames++;
  if(frames>=6&&now-since>=850)capture(true);
@@ -500,7 +507,7 @@ async function change(name,index,body){
  if(name==='removePage')pageIds.splice(index,1);
 }
 async function capture(automatic){
- if(paused()||video.readyState<2)return;
+ if(paused()||video.readyState<2||automatic&&!autoEnabled())return;
  busy=true;$('#shutter').disabled=true;$('#captureError').hidden=true;
  const full=document.createElement('canvas');
  let sending=false,automaticLight=false;
@@ -512,38 +519,42 @@ async function capture(automatic){
    if(closed||document.hidden||active!==track||video.readyState<2)return;
   }
   drawVisible(full,4096);
+  const flashed=automaticLight;
   if(automaticLight){await setLight(false);automaticLight=false}
   if(closed||document.hidden||active!==track)return;
   const detected=locateDocument(full) ?? locate(full,small);
   const points=usableQuad(detected,full.width,full.height)?detected:null;
-  if(automatic&&(!auto||!points||!reference||distance(points,reference)>.025))return;
+  if(automatic&&!autoEnabled())return;
+  if(automatic&&(!points||!reference||distance(points,reference)>.025)){
+   // Count only rejected lit frames; re-arm on the same paper-out signal as the duplicate latch.
+   if(flashed&&++flashMisses>=flashLimit)captureError(flashHint);
+   return;
+  }
   const jpeg=full.toDataURL('image/jpeg',.95).split(',')[1];if(!jpeg)throw Error();
   const filter=mode;
   sending=true;
   const replaced=retaking;
   await change(replaced?'replacePage':'shot',replaced?currentPage:pages,{jpeg,points,mode:filter});
-  if(replaced)retaking=false;
+  if(replaced)endRetake();
   else{pages++;currentPage=pages-1}
-  latched=true;absent=0;
+  latched=true;absent=0;flashMisses=0;
   $('#count').textContent=pages>1?pages:'';$('#done').hidden=$('#done').disabled=false;
   releasePreview();latest=shotData(jpeg,points,filter);
   try{
    showResult(full,points,filter);
-   if(replaced){
-    selectMode(previousMode);
-    displayReview(latest,await reviewRender(latest));
-   }
+   if(replaced)displayReview(latest,await reviewRender(latest));
    const captured=latest;
    setTimeout(()=>{
     if(captured!==latest||busy||closed||!review.hidden||noWorker||typeof OffscreenCanvas==='undefined')return;
     reviewRender(captured).catch(()=>{});
    },180);
   }catch{
-   if(replaced)selectMode(previousMode);
-   clearLast();$('#done').hidden=false;captureError('第 '+(currentPage+1)+' 页已收录，预览生成失败。');
+   // The write is confirmed. Drop only the rendered images, not the saved page or its entry.
+   clearPreview();$('#recent').hidden=false;
+   captureError('第 '+(currentPage+1)+' 页已收录，可点左下角重新查看。');
   }
  }catch(error){
-  auto=false;$('#auto').classList.remove('on');$('#auto').setAttribute('aria-label','快门，手动');
+  if(!retaking){auto=false;shutterUI()}
   if(error?.message==='limit'){
    captureError(!pages?'本页未收录，容量不足。请退出并先处理已有文稿，再分批拍摄。':retaking?'本次容量不足，原页已保留。请取消重拍，先完成本批再分批拍摄。':'本页未收录，容量不足。请先完成本批，再分批拍摄。');
    return;
@@ -642,7 +653,14 @@ for(const el of flashItems)el.onclick=async()=>{
  if(await setLight(choice==='on')){flashMode=choice;lightUI()}
  freeze(500);
 };
-$('#auto').onclick=()=>{auto=!auto;$('#auto').classList.toggle('on',auto);$('#auto').setAttribute('aria-label',auto?'快门，自动':'快门，手动');reset()};
+// Retakes require an explicit shutter press without changing the normal shutter preference.
+function autoEnabled(){return auto&&!retaking}
+function shutterUI(){
+ const button=$('#auto');button.disabled=retaking;button.classList.toggle('on',autoEnabled());
+ button.setAttribute('aria-label',autoEnabled()?'快门，自动':'快门，手动');
+ $('#autoText').textContent=retaking?'手动快门':'快门';
+}
+$('#auto').onclick=()=>{if(retaking)return;auto=!auto;shutterUI();reset()};
 frame.onclick=()=>{flashMenu(false);$('#filters').hidden=true;freeze(300)};
 $('#filter').onclick=()=>{if(busy||switchingLight)return;reset();flashMenu(false);$('#filters').hidden=!$('#filters').hidden};
 function selectMode(value){
@@ -941,20 +959,22 @@ async function removePage(){
  else{clearLast();$('#done').disabled=true}
 }
 let previousMode=defaultMode;
+function endRetake(){retaking=false;shutterUI();selectMode(previousMode)}
 function cancelRetake(){
- retaking=false;latched=true;selectMode(previousMode);$('#done').hidden=false;$('#recent').hidden=false;
+ endRetake();latched=true;$('#done').hidden=false;$('#recent').hidden=false;
  $('#filters').hidden=true;freeze(600);
  return reviewAction(async()=>displayReview(latest,await reviewRender(latest)));
 }
 $('#retake').onclick=()=>{
  if(busy||review.hidden||corners.open)return;
- previousMode=mode;selectMode(latest.edits.mode);retaking=true;closeReview();
+ previousMode=mode;selectMode(latest.edits.mode);retaking=true;shutterUI();closeReview();
  $('#done').hidden=$('#recent').hidden=true;latched=false;freeze(600);
 };
 $('#recent').onclick=()=>reviewAction(async()=>{
  flashMenu(false);$('#filters').hidden=true;
- if(!latest)throw Error();
- const rendered=await reviewRender(latest);displayReview(latest,rendered);
+ if(!$('#recent img').hasAttribute('src')){
+  const {item,rendered}=await readPage(currentPage);displayReview(item,rendered);
+ }else displayReview(latest,await reviewRender(latest));
 });
 $('#back').onclick=()=>{
  if(editingReview){queuedBack=true;return}
@@ -1001,7 +1021,7 @@ window.openScanner=(id=closed?sessionId+1:sessionId)=>{
  if(!closed)release();
  sessionId=id;token=0;pageIds=[];uncertain=false;interruption=null;
  closed=false;flashMode='auto';lastDelete=-Infinity;pages=0;currentPage=0;retaking=false;latched=false;absent=0;holdUntil=0;auto=true;selectMode(defaultMode);
- clearLast();$('#captureError').hidden=true;$('#auto').classList.add('on');$('#count').textContent='';$('#auto').setAttribute('aria-label','快门，自动');
+ flashMisses=0;clearLast();$('#captureError').hidden=true;shutterUI();$('#count').textContent='';
  $('#done').disabled=$('#shutter').disabled=$('#torch').disabled=true;
  $('#sheet').hidden=$('#filters').hidden=true;edge.removeAttribute('points');
  requestAnimationFrame(start);

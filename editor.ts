@@ -234,7 +234,35 @@ function verifySeams(src,w,h,frame,bounds){
   for(let k=0;k<=end;k++)if(mark[k])extra[k]=Math.min(mark[k]-1,extra[k]);
   for(let k=1;k<=end;k++)extra[k]=Math.min(extra[k],extra[k-1]+step);
   for(let k=end-1;k>=0;k--)extra[k]=Math.min(extra[k],extra[k+1]+step);
-  return line.map((value,k)=>value+sign*extra[k]/depth);
+  const adjusted=line.map((value,k)=>value+sign*extra[k]/depth);
+  // Recheck the strip actually being discarded, not just the initial corners.
+  // Repeated light strokes surrounded by dark pixels can be a printed title.
+  let maxInset=0;
+  for(const value of adjusted)maxInset=Math.max(maxInset,sign*value*depth);
+  if(maxInset>=5){
+   const span=horizontal?width:height,step=Math.max(1,Math.floor(span/1400));
+   const edge=sign>0?0:1;
+   const lum=(u,v)=>{
+    const i=horizontal?sample(u,v):sample(v,u);
+    return i<0?-1:(77*src[i]+150*src[i+1]+29*src[i+2])>>8;
+   };
+   let rows=0;
+   for(let j=1;j<maxInset;j+=step){
+    const v=edge+sign*j/depth;
+    let peaks=0;
+    for(let x=4*step;x<span-4*step;x+=step){
+     const u=x/span;
+     if(sign*adjusted[Math.round(u*end)]*depth<=j)continue;
+     const m=lum(u,v);if(m<165)continue;
+     const l=lum(u-4*step/span,v),r=lum(u+4*step/span,v);
+     if(l<0||r<0||m-Math.max(l,r)<55)continue;
+     if(++peaks>=4)break;
+     x+=2*step;
+    }
+    if(peaks>=4&&++rows>=2)return null;
+   }
+  }
+  return adjusted;
  });
 }
 // Track long, narrow ink ridges on a low-cost sampling of the rectified page.
@@ -626,17 +654,7 @@ function alignText(gray,w,h,mesh,original,axes){
    image[p]=gray[Math.round(Y)*w+Math.round(X)]??255;
   }
  }
- // Use the same reading direction when the page is turned sideways.
- const sideways=edits.turns%2===1;
- let upright=image;
- if(sideways){
-  if(mesh){
-   upright=new Uint8Array(w*h);
-   for(let y=0;y<h;y++)for(let x=0;x<w;x++)upright[x*h+y]=image[y*w+x];
-  }
-  [w,h]=[h,w];
- }
- const lines=mesh?textGuides(upright,w,h).lines:original;
+ const lines=mesh?textGuides(image,w,h).lines:original;
  const guides=lines.filter(l=>{
   const width=l.high!=null?l.high-l.low:w;
   if(l.span<Math.max(width*.10,l.height*5))return false;
@@ -710,7 +728,7 @@ function alignText(gray,w,h,mesh,original,axes){
  const delta=new Float32Array(N*N);
  for(let i=0;i<sum.length;i++)delta[i]=sum[i]/Math.max(.085,weight[i])/(h-1);
  // Text below a ruled section must not pull the last ruled line down with it.
- const rules=axes[+sideways];
+ const rules=axes[0];
  if(rules)for(const l of rules.guides){
   const mid=l.center*(N-1);
   for(let y=Math.max(1,Math.floor(mid)-2);y<=Math.min(N-2,Math.ceil(mid)+2);y++)for(let x=1;x<N-1;x++){
@@ -727,7 +745,7 @@ function alignText(gray,w,h,mesh,original,axes){
  }
  for(let j=1;j<N-1;j++)for(let i=1;i<N-1;i++){
   const k=j*N+i,value=(delta[k]*4+delta[k-1]+delta[k+1]+delta[k-N]+delta[k+N])/8;
-  if(sideways)dx[i*N+j]+=value;else dy[k]+=value;
+  dy[k]+=value;
  }
  return {N,dx,dy};
 }
@@ -786,7 +804,7 @@ function flatGrid(axes,w,h){
 }
 // A curled paper corner can skew a whole paragraph. Prefer a single shear
 // over local bending when many long, straight lines share the same tilt.
-function textSkew(guides,w,h,sideways){
+function textSkew(guides,w,h){
  const slopes=[];
  for(const {points,span,height} of guides){
   if(span<w*.45||detrend(points)>Math.max(.9,height*.065))continue;
@@ -802,7 +820,7 @@ function textSkew(guides,w,h,sideways){
  const N=97,dx=new Float32Array(N*N),dy=new Float32Array(N*N);
  for(let j=0;j<N;j++)for(let i=0;i<N;i++){
   const shift=slope*(i/(N-1)-.5)*w/h;
-  if(sideways)dx[i*N+j]=shift;else dy[j*N+i]=shift;
+  dy[j*N+i]=shift;
  }
  return {N,dx,dy};
 }
@@ -862,6 +880,27 @@ function tableMesh(src,w,h,mapping,W,H){
    plane[k]=((gray(q)*(1-fx)+gray(q+4)*fx)*(1-fy)+(gray(r)*(1-fx)+gray(r+4)*fx)*fy)>>8;
   }
  }
+ // The guide detector and its rejection thresholds must see the same page
+ // for every turn. Only rotate the analysis plane and the small displacement grid.
+ const turns=edits.turns;
+ if(!turns)return fitPage(plane,cols,rows);
+ const upright=new Uint8Array(plane.length);
+ for(let y=0,k=0;y<rows;y++)for(let x=0;x<cols;x++,k++){
+  const i=turns===1?(cols-1-x)*rows+y:turns===2?plane.length-1-k:x*rows+rows-1-y;
+  upright[i]=plane[k];
+ }
+ const mesh=turns===2?fitPage(upright,cols,rows):fitPage(upright,rows,cols);
+ if(!mesh)return null;
+ const {N}=mesh,dx=new Float32Array(N*N),dy=new Float32Array(N*N);
+ for(let y=0,k=0;y<N;y++)for(let x=0;x<N;x++,k++){
+  const i=turns===1?(N-1-x)*N+y:turns===2?N*N-1-k:x*N+N-1-y;
+  const a=mesh.dx[i],b=mesh.dy[i];
+  dx[k]=turns===1?-b:turns===2?-a:b;
+  dy[k]=turns===1?a:turns===2?-b:-a;
+ }
+ return {N,dx,dy};
+}
+function fitPage(plane,cols,rows){
  const lines=[tableLines(plane,cols,rows,false),tableLines(plane,cols,rows,true)],checks=[];
  for(const vertical of [false,true]){
   const set=lines[+vertical];if(!set)continue;
@@ -872,13 +911,10 @@ function tableMesh(src,w,h,mapping,W,H){
    checks.push({vertical,points,grid:true});
   }
  }
- const sideways=edits.turns%2===1;
- const upright=sideways?new Uint8Array(plane.length):plane;
- if(sideways)for(let y=0;y<rows;y++)for(let x=0;x<cols;x++)upright[x*rows+y]=plane[y*cols+x];
- const {fragments,lines:guides}=textGuides(upright,sideways?rows:cols,sideways?cols:rows);
- for(const l of guides)checks.push({vertical:sideways,points:l.points.map(p=>({x:p.x,dy:p.dy+l.center}))});
+ const {fragments,lines:guides}=textGuides(plane,cols,rows);
+ for(const l of guides)checks.push({vertical:false,points:l.points.map(p=>({x:p.x,dy:p.dy+l.center}))});
  const grid=flatGrid(lines,cols,rows)??tableField(lines,cols,rows)??
-  (edits.crop==='auto'?textSkew(fragments,sideways?rows:cols,sideways?cols:rows,sideways):null);
+  (edits.crop==='auto'?textSkew(fragments,cols,rows):null);
  const stable=keepMesh(grid,null,checks,cols,rows);
  const combined=alignText(plane,cols,rows,stable,guides,lines);
  if(combined===stable)return stable;
@@ -1074,6 +1110,38 @@ function paperLight(d,w,h,erase){
  }
  return {white,size,cols,rows,solid};
 }
+// A broad gray band with repeated white lettering is print, not a local white point.
+function protectLettering(d,mono,w,h,white,size,cols,rows){
+ for(const vertical of [false,true]){
+  const span=vertical?h:w,depth=vertical?w:h,step=Math.max(1,Math.floor(span/1000));
+  const stride=vertical?w:1,across=vertical?1:w;
+  for(const end of [false,true]){
+   let start=-1,letterRows=0;
+   for(let j=0;j<=depth*.2+step;j+=step){
+    const y=end?depth-1-j:j,base=y*across;
+    let dark=0,hits=0;
+    if(j<depth*.2)for(let i=4*step;i<span-4*step;i+=step){
+     const k=base+i*stride,p=4*k;
+     if(mono[k]<155&&Math.max(d[p],d[p+1],d[p+2])-Math.min(d[p],d[p+1],d[p+2])<26)dark++;
+     if(mono[k]>180&&mono[k]-Math.max(mono[k-4*step*stride],mono[k+4*step*stride])>65)hits++;
+    }
+    if(dark*step>=span*.55){
+     if(start<0)start=j;
+     if(hits>=5)letterRows++;
+     continue;
+    }
+    if(start>=0&&letterRows>=2&&j-start>=size){
+     const lo=Math.floor((end?depth-j:start)/size),hi=Math.ceil((end?depth-start:j)/size);
+     for(let a=lo;a<hi;a++)for(let b=0;b<(vertical?rows:cols);b++){
+      const t=3*(vertical?b*cols+a:a*cols+b);
+      if(white[t+1]<190)white[t]=white[t+1]=white[t+2]=230;
+     }
+    }
+    start=-1;letterRows=0;
+   }
+  }
+ }
+}
 function sharpen(d,w,h,mono,strength){
  // Thresholded unsharp mask in luminance, with less gain on the bright side of a stroke.
  const radius=Math.max(1,Math.min(3,Math.round(Math.min(w,h)/1100)));
@@ -1110,6 +1178,7 @@ function enhance(d,w,h,mode,strength){
  }
  if(mode==='sharp')return sharpen(d,w,h,mono,strength);
  const {white,size,cols,rows,solid}=paperLight(d,w,h,mode==='erase');
+ if(needsEdges)protectLettering(d,mono,w,h,white,size,cols,rows);
  const radius=Math.min(3,Math.max(1,Math.round(Math.min(w,h)/850)));
  const row=new Float32Array(3*cols);
  for(let y=0,k=0;y<h;y++){

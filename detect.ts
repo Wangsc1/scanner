@@ -270,7 +270,14 @@ function locate(input,canvas,allowPartial=false){
  if(canvas.width!==W||canvas.height!==H){canvas.width=W;canvas.height=H}
  const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(input,0,0,W,H);
  const pixels=ctx.getImageData(0,0,W,H).data,points=paperCorners(pixels,W,H,allowPartial);
- return points&&safeOutline(pixels,W,H,points)?points:null;
+ if(!points||!safeOutline(pixels,W,H,points))return null;
+ // A small preview can erase the white strokes on a dark title band. A fallback
+ // proposal still needs to pass the same checks as a full still-image candidate.
+ const check=Math.min(1,640/Math.max(w,h));
+ if(check===scale)return points;
+ const cols=canvas.width=Math.round(w*check),rows=canvas.height=Math.round(h*check);
+ ctx.imageSmoothingQuality='high';ctx.drawImage(input,0,0,cols,rows);
+ return safeOutline(ctx.getImageData(0,0,cols,rows).data,cols,rows,points)?points:null;
 }
 // A close-up can have one or two paper edges outside the frame. Fit the visible
 // outer edges independently; do not substitute a printed table for a missing edge.

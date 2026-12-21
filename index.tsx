@@ -84,10 +84,25 @@ function TextRecognition({ pages, index, onChange }: {
   async function copyAll() {
     const list = resolved.current
     list[index] = page
-    for (let i = 0; i < list.length; i++) {
-      if (list[i].status !== 'pending') continue
-      list[i] = await recognize(list[i])
-      onChange(list[i])
+    let pending = list.flatMap((p, i) => p.status === 'pending' ? [i] : [])
+    while (true) {
+      for (const i of pending) {
+        const result = await recognize(list[i])
+        list[i] = result
+        if (i === index) update(result)
+        else onChange(result)
+      }
+      const empty = list.flatMap((p, i) => p.status === 'empty' ? [i] : [])
+      if (!empty.length) break
+      const canSkip = list.some(p => p.text.trim())
+      const choice = await Dialog.actionSheet({
+        title: '部分页面未识别到文字',
+        message: `第 ${empty.map(i => i + 1).join('、')} 页没有识别结果，请核对是否为空白页。`,
+        actions: [{ label: '重新识别这些页' }, ...(canSkip ? [{ label: '跳过这些页并复制' }] : [])]
+      })
+      if (choice === 1 && canSkip) break
+      if (choice !== 0) return
+      pending = empty
     }
     await copyText(list)
   }
@@ -674,7 +689,12 @@ function Scanner() {
       })
     } finally { web.dispose() }
     if (!result.edits) return
-    if (!erase) {
+    if (erase) {
+      const before = page.edits?.strokes ?? []
+      const after = result.edits.strokes ?? []
+      if (before.length === after.length && before.every((line, i) => line.length === after[i].length &&
+        line.every(([x, y], j) => x === after[i][j][0] && y === after[i][j][1]))) return
+    } else {
       const previous = page.edits ?? modified(undefined, 'color')
       if (result.edits.points.every(([x, y], i) =>
         Math.hypot(x - previous.points[i][0], y - previous.points[i][1]) < 1e-7)) return
