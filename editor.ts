@@ -1117,13 +1117,16 @@ function protectLettering(d,mono,w,h,white,size,cols,rows){
   const stride=vertical?w:1,across=vertical?1:w;
   for(const end of [false,true]){
    let start=-1,letterRows=0;
-   for(let j=0;j<=depth*.2+step;j+=step){
-    const y=end?depth-1-j:j,base=y*across;
+   const baseAt=j=>(end?depth-1-j:j)*across;
+   for(let j=0;j<depth*.2;j+=step){
+    const base=baseAt(j);
     let dark=0,hits=0;
-    if(j<depth*.2)for(let i=4*step;i<span-4*step;i+=step){
+    for(let i=4*step;i<span-4*step;i+=step){
      const k=base+i*stride,p=4*k;
      if(mono[k]<155&&Math.max(d[p],d[p+1],d[p+2])-Math.min(d[p],d[p+1],d[p+2])<26)dark++;
-     if(mono[k]>180&&mono[k]-Math.max(mono[k-4*step*stride],mono[k+4*step*stride])>65)hits++;
+     if(mono[k]<=180)continue;
+     const left=mono[k-4*step*stride],right=mono[k+4*step*stride];
+     if(Math.max(left,right)<155&&Math.abs(left-right)<38&&mono[k]-Math.max(left,right)>65)hits++;
     }
     if(dark*step>=span*.55){
      if(start<0)start=j;
@@ -1131,10 +1134,21 @@ function protectLettering(d,mono,w,h,white,size,cols,rows){
      continue;
     }
     if(start>=0&&letterRows>=2&&j-start>=size){
-     const lo=Math.floor((end?depth-j:start)/size),hi=Math.ceil((end?depth-start:j)/size);
-     for(let a=lo;a<hi;a++)for(let b=0;b<(vertical?rows:cols);b++){
-      const t=3*(vertical?b*cols+a:a*cols+b);
-      if(white[t+1]<190)white[t]=white[t+1]=white[t+2]=230;
+     // A printed band ends in a sustained dark-to-light step across the page.
+     // Neither text gaps on shaded paper nor the end of the search window count.
+     const gap=Math.min(Math.ceil(size*.5),Math.floor((j-start)*.4));
+     const inside=baseAt(j-gap),outside=baseAt(j+gap);
+     let edge=0;
+     for(let i=0;i<span;i+=step){
+      const a=mono[inside+i*stride],b=mono[outside+i*stride];
+      if(a<155&&b>165&&b-a>42)edge++;
+     }
+     if(edge*step>=span*.5){
+      const lo=Math.floor((end?depth-j:start)/size),hi=Math.ceil((end?depth-start:j)/size);
+      for(let a=lo;a<hi;a++)for(let b=0;b<(vertical?rows:cols);b++){
+       const t=3*(vertical?b*cols+a:a*cols+b);
+       if(white[t+1]<190)white[t]=white[t+1]=white[t+2]=230;
+      }
      }
     }
     start=-1;letterRows=0;
