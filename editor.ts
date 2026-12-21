@@ -339,8 +339,38 @@ function tableField([horizontal,vertical],w,h){
  }
  return {dx,dy,N};
 }
-// Work in the grid-corrected view. Group ink into lines across overlapping
-// strips, excluding long rules and gaps between unrelated columns.
+// Find persistent gutters and ruled column dividers before linking fragments.
+// A single blank in a paragraph is not a column break.
+function columnBreaks(gray,ink,w,h,step){
+ const count=new Uint32Array(w),ruling=new Uint32Array(w),cuts=[];
+ // A short table must not split full-width paragraphs above or below it.
+ const minRule=h*.60;
+ for(let y=0,k=0;y<h;y++)for(let x=0;x<w;x++,k++){
+  count[x]+=ink[k];
+  if(x>=step&&x<w-step&&Math.min(gray[k-step],gray[k+step])-gray[k]>36)ruling[x]++;
+ }
+ const near=Math.max(step*6,Math.round(w*.10));
+ for(let x=Math.floor(w*.12);x<w*.88;x++){
+  const rule=ruling[x]>minRule;
+  if(!rule&&count[x]>h*.026)continue;
+  const start=x;
+  while(x+1<w*.89&&(rule?ruling[x+1]>minRule:count[x+1]<=h*.026&&ruling[x+1]<=minRule))x++;
+  if(!rule&&(x-start<Math.max(3*step,w*.039)||ruling[x+1]>minRule))continue;
+  const cut=Math.round((start+x)/2);
+  if(start<near||x+near>=w||cut-(cuts[cuts.length-1]??0)<w*.12)continue;
+  const reach=rule?Math.min(start,w-1-x,Math.round(w*.16)):near;
+  let bands=0;
+  for(let j=0;j<12;j++){
+   let left=0,right=0;
+   for(let y=Math.floor(j*h/12);y<(j+1)*h/12;y+=2)for(let k=step;k<=reach;k+=2){
+    left+=ink[y*w+start-k];right+=ink[y*w+x+k];
+   }
+   if(Math.min(left,right)>h*near*.00045)bands++;
+  }
+  if(bands>=5)cuts.push(cut);
+ }
+ return cuts;
+}
 function textGuides(gray,w,h){
  const ink=new Uint8Array(w*h),threshold=new Uint8Array(w),r=Math.max(6,Math.round(w*.017));
  for(let y=0;y<h;y++){
@@ -350,7 +380,24 @@ function textGuides(gray,w,h){
   }
   for(let x=0;x<w;x++)ink[y*w+x]=gray[y*w+x]<threshold[x]*.76?1:0;
  }
- const step=Math.max(5,Math.round(w/105)),strips=Math.floor(w/step),lines=[],active=[];
+ const step=Math.max(5,Math.round(w/105)),cuts=columnBreaks(gray,ink,w,h,step);
+ if(!cuts.length)return traceColumn(ink,w,h,step);
+ const fragments=[],lines=[];
+ let low=0;
+ for(const high of [...cuts,w]){
+  const width=high-low,part=new Uint8Array(width*h);
+  for(let y=0;y<h;y++)part.set(ink.subarray(y*w+low,y*w+high),y*width);
+  const result=traceColumn(part,width,h,Math.max(5,Math.min(step,Math.round(width/39))),true);
+  for(const l of new Set([...result.fragments,...result.lines])){
+   l.low=low;l.high=high;
+   for(const p of l.points)p.x+=low;
+  }
+  lines.push(...result.lines);fragments.push(...result.fragments);low=high;
+ }
+ return {fragments,lines};
+}
+function traceColumn(ink,w,h,step,split=false){
+ const strips=Math.floor(w/step),lines=[],active=[];
  for(let k=1;k<strips-1;k++){
   const left=(k-1)*step,end=left+step*3,peaks=[];
   let first=-1,last=-1,black=0,solid=0;
@@ -419,11 +466,11 @@ function textGuides(gray,w,h){
   });
   guides.push({center,height,points,span:(hi-lo)*step,score});
  }
- return {fragments:guides,lines:traceRows(guides,ink,w,h,step)};
+ return {fragments:guides,lines:traceRows(guides,ink,w,h,step,split)};
 }
 // Re-track complete baselines through short gaps. A comma or a short Latin
 // letter is not the top or bottom of a full line of text.
-function traceRows(guides,ink,w,h,step){
+function traceRows(guides,ink,w,h,step,split){
  const rows=[];
  for(const seed of guides.slice().sort((a,b)=>b.span-a.span)){
   const {height,points}=seed;
@@ -463,12 +510,15 @@ function traceRows(guides,ink,w,h,step){
   const center=path.reduce((s,p)=>s+p.dy,0)/path.length;
   for(const p of path)p.dy-=center;
   const smooth=path.map(({x},i)=>{
-   let sum=0,weight=0;
+   let sum=0,weight=0,sx=0,xx=0,xy=0;
    for(let j=Math.max(0,i-4);j<=Math.min(path.length-1,i+4);j++){
-    const t=Math.max(0,5-Math.abs(x-path[j].x)/step);
+    const dx=(path[j].x-x)/step,t=Math.max(0,5-Math.abs(dx));
     sum+=t*path[j].dy;weight+=t;
+    if(split){sx+=t*dx;xx+=t*dx*dx;xy+=t*dx*path[j].dy}
    }
-   return {x,dy:sum/weight};
+   // Short rows lose much of their curvature if the end points are averaged inward.
+   const det=weight*xx-sx*sx;
+   return {x,dy:det>1?(xx*sum-sx*xy)/det:sum/weight};
   });
   rows.push({points:smooth,center,height,span,score:seed.score,tracked:true});
  }
@@ -541,45 +591,55 @@ function alignText(gray,w,h,mesh,original,axes){
  }
  const lines=mesh?textGuides(upright,w,h).lines:original;
  const guides=lines.filter(l=>{
-  if(l.score<.8||l.span<Math.max(w*.10,l.height*5))return false;
+  const width=l.high!=null?l.high-l.low:w;
+  if(l.span<Math.max(width*.10,l.height*5))return false;
+  if(l.high!=null&&l.tracked){
+   l.local=false;
+   return detrend(l.points)>Math.max(.43,l.height*.028);
+  }
+  if(l.score<.8)return false;
   // In a narrow column the observable part of a curve may be nearly linear.
-  l.local=l.span<w*.2;
+  l.local=l.span<width*.2;
   return l.local?l.score>=3&&detrend(l.points,1)>.95:detrend(l.points)>Math.max(.58,l.height*.036);
  });
  if(guides.length<2)return mesh;
  const sum=new Float32Array(N*N),weight=new Float32Array(N*N);
- let used=0;
+ const supported=new Set();
  for(const line of guides){
-  const {points,center,height}=line,lo=points[0].x,hi=points[points.length-1].x;
+  const {points,center,height,low=0,high=w}=line,lo=points[0].x,hi=points[points.length-1].x;
   // Short fragments of a broken line should follow the surrounding full lines.
   if(line.local&&guides.some(g=>!g.local&&Math.abs(g.center-center)<height*7&&
     Math.min(hi,g.points[g.points.length-1].x)-Math.max(lo,g.points[0].x)>line.span*.55))continue;
-  const required=line.local?2:1;
+  const required=(line.local||line.score<.8)?2:1;
   let support=0;
   for(const other of guides){
-   if(other.local===line.local&&relatedLines(line,other,line.local))support++;
+   if(other.low===line.low&&other.local===line.local&&relatedLines(line,other,line.local))support++;
    if(support>=required)break;
   }
   if(support<required)continue;
-  used++;
+  supported.add(line);
+  const width=high-low;
+  // Grid interpolation attenuates bends spanning only a few cells.
+  const gain=line.tracked?1+.15*clamp((.30-width/w)*12,1):1;
+  const confidence=line.local?1:Math.min(1,((hi-lo)/(width*.63))**2);
   for(let x=1,pos=0;x<N-1;x++){
    const X=x*(w-1)/(N-1),margin=Math.max(0,lo-X,X-hi);
-   if(margin>height*3.5)continue;
+   if(margin>height*3.5||X<low||X>=high)continue;
    while(pos<points.length-2&&points[pos+1].x<X)pos++;
    const p=points[pos],q=points[pos+1],shift=p.dy+(q.dy-p.dy)*clamp((X-p.x)/(q.x-p.x),1);
    for(let y=1;y<N-1;y++){
     const Y=y*(h-1)/(N-1),dist=Math.abs(Y-center)/height;
     if(dist>8)continue;
-    const k=y*N+x,t=(line.local?1:Math.min(1,((hi-lo)/(w*.63))**2))/(1+dist*dist*.5);
+    const k=y*N+x,t=confidence/(1+dist*dist*.5);
     const support=clamp(1-Math.max(0,margin/height-1.6)/1.9,1);
-    sum[k]+=t*shift*support;weight[k]+=t*support;
+    sum[k]+=t*shift*support*gain;weight[k]+=t*support;
    }
   }
  }
- if(used<2)return mesh;
+ if(supported.size<2)return mesh;
  // Do not let a curved paragraph bend the straight lines just above or below it.
  for(const line of lines){
-  if(!line.tracked||detrend(line.points,1)>.72)continue;
+  if(!line.tracked||(line.high!=null&&supported.has(line))||detrend(line.points,1)>.72)continue;
   const lo=line.points[0].x,hi=lo+line.span;
   for(let y=1;y<N-1;y++){
    const dist=Math.abs(y*(h-1)/(N-1)-line.center)/line.height;
