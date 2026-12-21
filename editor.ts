@@ -1201,99 +1201,173 @@ function cleanPaper(d,w,h,mono){
   }
   d[i]=d[i+1]=d[i+2]=255;
  }
+ const axes=ruleRuns(d,w,h,mono);
  clearSpecks(d,w,h,mono);
- cleanGrid(d,w,h);
+ cleanGrid(d,w,h,axes,mono);
 }
-// A period, decimal point or checkbox is usually close to other ink. Remove
-// only small neutral islands with a clear paper margin on every side.
+// A directional opening: keep uninterrupted runs long enough to be rules.
+// This also separates the grid from the ink used as punctuation anchors.
+function ruleRuns(d,w,h,mask){
+ mask.fill(0);
+ const axes=[];
+ for(const vertical of [false,true]){
+  const span=vertical?h:w,depth=vertical?w:h,step=vertical?w:1,stride=vertical?1:w;
+  const minimum=Math.max(16,Math.floor(span/40)),lines=[];
+  const runs=Array.from({length:depth},()=>[]);
+  for(let j=0;j<depth;j++){
+   const start=j*stride;
+   let lo=-1;
+   for(let i=0,k=start;i<=span;i++,k+=step){
+    if(i<span&&d[4*k+1]<168){if(lo<0)lo=i;continue}
+    if(lo<0)continue;
+    if(i-lo>=minimum){
+     runs[j].push([lo,i-1]);
+     for(let q=lo;q<i;q++)mask[start+q*step]|=vertical?8:4;
+    }
+    lo=-1;
+   }
+  }
+  const tolerance=Math.ceil(Math.min(w,h)*.0035);
+  for(let j=0;j<depth;){
+   if(!runs[j].length){j++;continue}
+   const from=j;let end=j;
+   for(;j<depth&&j<=end+tolerance;j++)if(runs[j].length)end=j;
+   if(end-from>tolerance*3)continue;
+   let low=span,high=0,moment=0,total=0;
+   for(let y=from;y<=end;y++)for(const [a,b] of runs[y]){
+    low=Math.min(low,a);high=Math.max(high,b);moment+=(b-a+1)*y;total+=b-a+1;
+   }
+   if(high-low>span*.22&&total>(high-low)*.70)lines.push({mid:Math.round(moment/total),low,high});
+  }
+  axes.push(lines);
+ }
+ return axes;
+}
+// Mark substantial strokes first. Neighboring dust grains must not protect
+// each other as if they were letters in a word.
 function clearSpecks(d,w,h,mask){
- const unit=Math.max(.65,Math.min(w,h)/1152),span=Math.ceil(5*unit);
- const queue=new Int32Array(Math.ceil(22*unit*unit)+1);
- for(let k=0,i=0;k<mask.length;k++,i+=4)mask[k]=Math.min(d[i],d[i+1],d[i+2])<248?1:0;
- for(let k=0;k<mask.length;k++){
-  if(mask[k]!==1)continue;
-  let left=k%w,right=left,top=(k/w)|0,bottom=top,count=1,safe=true,peak=0;
-  mask[k]=2;queue[0]=k;
-  for(let n=0;n<count&&safe;n++){
+ const unit=Math.max(.65,Math.min(w,h)/1152),span=Math.ceil(6*unit);
+ const queue=new Int32Array(Math.ceil(40*unit*unit)+1);
+ for(let k=0,i=0;k<mask.length;k++,i+=4)if(!mask[k]&&Math.min(d[i],d[i+1],d[i+2])<248)mask[k]=1;
+ function collect(k,from,to){
+  let count=1,left=k%w,right=left,top=(k/w)|0,bottom=top,peak=0,solid=0,keep=false;
+  mask[k]=to;queue[0]=k;
+  for(let n=0;n<count&&count<queue.length;n++){
    const p=queue[n],x=p%w,y=(p/w)|0,i=4*p;
    left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y);
    const low=Math.min(d[i],d[i+1],d[i+2]);peak=Math.max(peak,255-low);
-   if(right-left>=2*span||bottom-top>=2*span||Math.max(d[i],d[i+1],d[i+2])-low>14){safe=false;break}
-   for(let v=Math.max(0,y-1);v<=Math.min(h-1,y+1)&&safe;v++)for(let u=Math.max(0,x-1);u<=Math.min(w-1,x+1);u++){
+   if(low<145)solid++;
+   if(Math.max(d[i],d[i+1],d[i+2])-low>14)keep=true;
+   for(let v=Math.max(0,y-1);v<=Math.min(h-1,y+1)&&count<queue.length;v++)for(let u=Math.max(0,x-1);u<=Math.min(w-1,x+1);u++){
     const q=v*w+u;
-    if(mask[q]!==1)continue;
-    if(count===queue.length){safe=false;break}
-    mask[q]=2;queue[count++]=q;
+    if(mask[q]>=3)keep=true;
+    if(mask[q]!==from)continue;
+    mask[q]=to;queue[count++]=q;
+    if(count===queue.length)break;
    }
   }
-  if(!safe||count===queue.length||Math.max(right-left,bottom-top)>=(peak>180?span:2*span))continue;
-  const pad=Math.ceil((peak>170?10:4)*unit);
-  let nearby=0;
-  for(let y=Math.max(0,top-pad);y<=Math.min(h-1,bottom+pad)&&safe;y++){
-   for(let x=Math.max(0,left-pad);x<=Math.min(w-1,right+pad);x++){
-    if(x>=left&&x<=right&&y>=top&&y<=bottom)continue;
-    if(mask[y*w+x]&&d[4*(y*w+x)+1]<200&&++nearby>=3){safe=false;break}
+  if(solid>=Math.ceil(12*unit*unit)||count===queue.length||Math.max(right-left,bottom-top)>=(solid>=count*.35?span:2*span))keep=true;
+  if(from===2&&!keep){
+   const pad=Math.ceil((peak>170?15:7)*unit),dy=Math.ceil(pad*(peak>170 ? .58 : .42));
+   let support=0;
+   for(let y=Math.max(0,top-dy);y<=Math.min(h-1,bottom+dy)&&!keep;y++){
+    for(let x=Math.max(0,left-pad);x<=Math.min(w-1,right+pad);x++){
+     const q=y*w+x;
+     if(mask[q]!==3||d[4*q+1]>=175)continue;
+     if((mask[q-w]&4)||(mask[q+w]&4)||(x>0&&(mask[q-1]&8))||(x<w-1&&(mask[q+1]&8)))continue;
+     if(++support>=Math.max(6,unit*6)){keep=true;break}
+    }
    }
   }
-  if(safe)for(let j=0;j<count;j++){
+  if(keep&&from===1)for(let j=0;j<count;j++)mask[queue[j]]=3;
+  if(!keep&&from===2)for(let j=0;j<count;j++){
    const i=4*queue[j];d[i]=d[i+1]=d[i+2]=255;
   }
  }
+ for(let k=0;k<mask.length;k++)if(mask[k]===1)collect(k,1,2);
+ for(let k=0;k<mask.length;k++)if(mask[k]===2)collect(k,2,0);
 }
-// Fit repeated, nearly horizontal or vertical rules. Reject irregular widths,
-// colored strokes and lines without perpendicular support.
-function cleanGrid(d,w,h){
- const ratio=Math.min(1,1400/Math.max(w,h)),cols=Math.round(w*ratio),rows=Math.round(h*ratio);
- if(Math.min(cols,rows)<260)return;
- const gray=new Uint8Array(cols*rows);
- for(let y=0,k=0;y<rows;y++)for(let x=0;x<cols;x++,k++){
-  const i=4*(Math.floor((y+.5)*h/rows)*w+Math.floor((x+.5)*w/cols));
-  gray[k]=(77*d[i]+150*d[i+1]+29*d[i+2])>>8;
- }
- const axes=[tableLines(gray,cols,rows,false),tableLines(gray,cols,rows,true)];
- if(!axes[0]||!axes[1])return;
- const unit=Math.max(1,Math.min(w,h)/1050),rules=[[],[]];
+// Use one axis for the whole rule. Only replace observed neutral ink: a blank
+// gap, a colored annotation or a stroke crossing the rule is not a grid pixel.
+function cleanGrid(d,w,h,axes,mask){
+ if(axes.some(lines=>lines.length<3))return;
+ const unit=Math.max(1,Math.min(w,h)/1050),radius=Math.ceil(6*unit),rules=[[],[]];
  for(const vertical of [false,true]){
-  const set=axes[vertical?1:0],cross=axes[vertical?0:1];
-  const span=vertical?h:w,depth=vertical?w:h,step=vertical?1:w,stride=vertical?w:1;
-  const radius=Math.ceil(6*unit),center=new Float32Array(span),width=new Float32Array(span);
-  for(const l of set.guides){
-   const intersections=cross.guides.filter(c=>c.center*(set.n-1)>=l.start-3&&c.center*(set.n-1)<=l.end+3&&
-    l.center*(cross.n-1)>=c.start-3&&l.center*(cross.n-1)<=c.end+3);
+  const along=vertical?w:1,across=vertical?1:w,depth=vertical?w:h,flag=vertical?8:4;
+  for(const {mid,low,high} of axes[+vertical]){
+   if(mid<=radius||mid+radius>=depth-1)continue;
+   const intersections=axes[vertical?0:1].filter(l=>l.mid>=low-radius&&l.mid<=high+radius&&mid>=l.low-radius&&mid<=l.high+radius);
    if(intersections.length<2)continue;
-   const lo=Math.round(intersections[0].center*(span-1)),hi=Math.round(intersections[intersections.length-1].center*(span-1));
-   if(hi-lo<.22*span)continue;
-   const mid=Math.round(l.center*(depth-1));if(mid<=radius||mid+radius>=depth-1)continue;
-   width.fill(0,lo,hi+1);
-   const centers=[],widths=[];
+   const lo=intersections[0].mid,hi=intersections[intersections.length-1].mid;
+   if(hi-lo<.22*(vertical?h:w))continue;
+   const centers=[],widths=[],points=new Float32Array(hi-lo+1),weight=new Float32Array(hi-lo+1);
+   let opened=0;
    for(let x=lo;x<=hi;x++){
-    const base=4*(x*stride+mid*step);
-    let ink=0,moment=0,runs=0,prev=false,black=0;
+    const base=x*along+mid*across;
+    let peak=0,dist=Infinity;
     for(let j=-radius;j<=radius;j++){
-     const k=base+4*j*step,a=d[k],b=d[k+1],c=d[k+2];
-     if(Math.max(a,b,c)-Math.min(a,b,c)>15){runs=2;break}
-     const value=255-b;
-     if(value>=110&&!prev)runs++;
-     prev=value>=110;
-     if(value<88)continue;
-     if(Math.abs(j)===radius){runs=2;break}
-     ink+=value;moment+=value*j;black=Math.max(black,value);
+     const q=base+j*across;
+     if(!(mask[q]&flag)||Math.abs(j)>=dist)continue;
+     peak=j;dist=Math.abs(j);
     }
-    if(runs!==1||black<186||ink<255*.95*unit||ink>255*4.5*unit)continue;
-    center[x]=mid+moment/ink;width[x]=ink/255;centers.push(center[x]);widths.push(width[x]);
+    // A bend can interrupt a straight opening. Require actual ink at each sample.
+    const direct=dist!==Infinity;
+    if(!direct){
+     for(let j=-radius+1;j<radius;j++){
+      const q=base+j*across;
+      if(d[4*q+1]<110&&Math.abs(j)<dist){peak=j;dist=Math.abs(j)}
+     }
+     if(dist===Infinity)continue;
+    }
+    let first=peak,last=peak;
+    while(first>-radius&&d[4*(base+(first-1)*across)+1]<168)first--;
+    while(last<radius&&d[4*(base+(last+1)*across)+1]<168)last++;
+    if(first===-radius||last===radius||last-first>unit*5)continue;
+    let ink=0,moment=0,black=0,safe=true;
+    for(let j=first;j<=last;j++){
+     const k=4*(base+j*across),a=d[k],b=d[k+1],c=d[k+2];
+     if(Math.max(a,b,c)-Math.min(a,b,c)>36){safe=false;break}
+     const value=255-b;ink+=value;moment+=value*j;black=Math.max(black,value);
+    }
+    if(!safe||black<186||ink<255*.88*unit||ink>255*4.5*unit)continue;
+    if(direct)opened++;
+    const pos=mid+moment/ink;
+    points[x-lo]=pos;weight[x-lo]=ink/255;centers.push(pos);widths.push(ink/255);
    }
-   if(centers.length<.88*(hi-lo))continue;
+   if(opened<.55*(hi-lo)||centers.length<.78*(hi-lo))continue;
    centers.sort((a,b)=>a-b);widths.sort((a,b)=>a-b);
    const n=centers.length,axis=centers[n>>1],thick=widths[n>>1];
-   if(centers[Math.floor(n*.95)]-centers[Math.floor(n*.05)]>unit*3.4||widths[Math.floor(n*.9)]>1.45*thick)continue;
+   if(centers[Math.floor(n*.95)]-centers[Math.floor(n*.05)]>unit*4.5||widths[Math.floor(n*.9)]>1.55*thick)continue;
    const target=Math.min(thick,Math.max(1.68*unit,thick*.84));
-   for(let i=lo;i<=hi;i++)if(Math.abs(center[i]-axis)>unit*3.5||width[i]>thick*1.63||width[i]<thick*.58)width[i]=0;
-   rules[+vertical].push({mid,lo,hi,axis,target,width:width.slice(lo,hi+1),center:center.slice(lo,hi+1)});
+   for(let i=0;i<points.length;i++)if(Math.abs(points[i]-axis)>unit*4.2||weight[i]>thick*1.85||weight[i]<thick*.5)weight[i]=0;
+   // Suppress short burrs attached to a continuous rule, never bridge white
+   // gaps, colored strokes, or crossings that continue past the search band.
+   for(let i=1;i<weight.length-1;i++){
+    if(weight[i]||!weight[i-1])continue;
+    let next=i+1;
+    while(next<weight.length&&!weight[next])next++;
+    if(next===weight.length||next-i>Math.ceil(2*unit)||Math.abs(points[i-1]-points[next])>unit)continue;
+    const pos=(points[i-1]+points[next])*.5;
+    let safe=true;
+    for(let n=i;n<next&&safe;n++){
+     const base=(n+lo)*along+mid*across;
+     let runs=0,live=false;
+     for(let j=-radius;j<=radius;j++){
+      const k=4*(base+j*across),a=d[k],b=d[k+1],c=d[k+2];
+      if(Math.max(a,b,c)-Math.min(a,b,c)>36||Math.abs(j)===radius&&b<210){safe=false;break}
+      if(b<155&&!live)runs++;
+      live=b<155;
+     }
+     if(runs!==1||d[4*(base+(Math.round(pos)-mid)*across)+1]>120)safe=false;
+    }
+    if(safe)for(let n=i;n<next;n++){points[n]=pos;weight[n]=radius*2}
+   }
+   rules[+vertical].push({mid,lo,hi,axis,target,width:weight,center:points});
   }
  }
  // Only straighten a junction if its original arms are present and there is no
  // other ink in its corners. Never extend a T junction into a merged cell.
- const radius=Math.ceil(6*unit),blend=Math.ceil(6*unit),jointSize=radius;
+ const blend=Math.ceil(6*unit),jointSize=radius;
  const junctions=[];
  for(const a of rules[0])for(const b of rules[1]){
   const x=Math.round(b.axis),y=Math.round(a.axis);
@@ -1303,7 +1377,7 @@ function cleanGrid(d,w,h){
   let safe=true;
   for(let j=-jointSize;j<=jointSize&&safe;j++)for(let i=-jointSize;i<=jointSize;i++){
    const k=4*((y+j)*w+x+i);
-   if(Math.max(d[k],d[k+1],d[k+2])-Math.min(d[k],d[k+1],d[k+2])>15||
+   if(Math.max(d[k],d[k+1],d[k+2])-Math.min(d[k],d[k+1],d[k+2])>36||
       (Math.min(Math.abs(i),Math.abs(j))>=jointSize-1&&d[k+1]<160)){safe=false;break}
   }
   function arm(line,at,sign,expected){
@@ -1312,8 +1386,9 @@ function cleanGrid(d,w,h){
     for(let i=jointSize-1;i<=jointSize;i++)if(d[k+i*sign*along+1]<140)return false;
     return true;
    }
-   for(let j=jointSize+1;j<=jointSize+blend*2;j++)if(!line.width[at-line.lo+j*sign])return false;
-   return true;
+   let hits=0;
+   for(let j=jointSize+1;j<=jointSize+blend*2;j++)if(line.width[at-line.lo+j*sign])hits++;
+   return hits>=blend*1.6;
   }
   if(!safe||!arm(a,x,-1,left)||!arm(a,x,1,right)||!arm(b,y,-1,top)||!arm(b,y,1,bottom))continue;
   // Refuse to join across a break, a blank corner or an intentionally erased section.
@@ -1339,17 +1414,26 @@ function cleanGrid(d,w,h){
     while(x<width.length&&!width[x])x++;
     const first=x;
     while(x<width.length&&width[x])x++;
-    if(x-first<blend*2)continue;
-    const start=atJoint(first)?0:Math.max(blend,Math.abs(center[first]-axis)*18);
-    const end=atJoint(x-1)?0:Math.max(blend,Math.abs(center[x-1]-axis)*18);
+    if(x-first<blend)continue;
+    const start=atJoint(first)?0:Math.ceil(2*unit);
+    const end=atJoint(x-1)?0:Math.ceil(2*unit);
     for(let i=first;i<x;i++){
-     const amount=Math.min(1,start?(i-first)/start:1,end?(x-1-i)/end:1);
-     if(!amount)continue;
+     const amount=Math.min(1,start?(i-first+1)/start:1,end?(x-i)/end:1);
      const pos=center[i]+(axis-center[i])*amount,half=(width[i]+(target-width[i])*amount)/2;
      const base=4*((i+lo)*stride+mid*step);
      for(let j=-radius;j<=radius;j++){
       const k=base+4*j*step;
-      if(d[k+1]<210&&Math.abs(mid+j-center[i])>width[i]*.5+1)continue;
+      if(Math.max(d[k],d[k+1],d[k+2])-Math.min(d[k],d[k+1],d[k+2])>36)continue;
+      if(d[k+1]<210&&Math.abs(mid+j-center[i])>width[i]*.5+1){
+       if(d[k+1]<145||Math.abs(j)>4*unit||mask[k/4]>=4)continue;
+       // Do not bleach a faint parallel rule or the edge of nearby type.
+       let related=false;
+       for(let n=Math.max(-blend,-i);n<=Math.min(blend,width.length-1-i);n++){
+        const v=d[k+4*n*stride+1];
+        if(v<145||v<210&&Math.abs(n)===blend){related=true;break}
+       }
+       if(related)continue;
+      }
       d[k]=d[k+1]=d[k+2]=255*clamp(Math.abs(mid+j-pos)-half+.5,1);
      }
     }
