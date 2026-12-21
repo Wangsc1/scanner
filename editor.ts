@@ -1171,6 +1171,200 @@ function sharpen(d,w,h,mono,strength){
   }
  }
 }
+// Use the enhanced density map for structure, not the original paper brightness.
+function cleanPaper(d,w,h,mono){
+ if(Math.min(w,h)<300)return;
+ for(let k=0,i=0;k<mono.length;k++,i+=4)mono[k]=255-Math.min(d[i],d[i+1],d[i+2]);
+ for(let y=1;y<h-1;y++)for(let x=1,k=y*w+1;x<w-1;x++,k++){
+  const ink=mono[k];
+  if(!ink||ink>136)continue;
+  const i=4*k;
+  if(ink+Math.max(d[i],d[i+1],d[i+2])-255>12)continue;
+  const a=k-w,b=k+w;
+  const left=mono[k-1],right=mono[k+1],top=mono[a],bottom=mono[b];
+  const near=left+right+top+bottom+mono[a-1]+mono[a+1]+mono[b-1]+mono[b+1];
+  if(Math.max(left,right,top,bottom)>136)continue;
+  if(ink>=10&&near>=14){
+   if(x<3||x>=w-3||y<3||y>=h-3||near>410)continue;
+   if(Math.min(left,right,mono[k-2],mono[k+2])>=8||Math.min(top,bottom,mono[k-w*2],mono[k+w*2])>=8||
+      Math.min(mono[a-1],mono[b+1],mono[k-2*w-2],mono[k+2*w+2])>=8||
+      Math.min(mono[a+1],mono[b-1],mono[k-2*w+2],mono[k+2*w-2])>=8)continue;
+   if(near>=84||Math.max(left,right,top,bottom)>90){
+    // Nearby strokes continue through the surrounding ring; isolated grain does not.
+    let connected=false;
+    for(let q=-3;q<=3&&!connected;q++){
+     const offset=k+q*w;
+     connected=mono[offset-3]>38||mono[offset+3]>38||mono[k-3*w+q]>38||mono[k+3*w+q]>38;
+    }
+    if(connected||Math.max(mono[a-1],mono[a+1],mono[b-1],mono[b+1])>136)continue;
+   }
+  }
+  d[i]=d[i+1]=d[i+2]=255;
+ }
+ clearSpecks(d,w,h,mono);
+ cleanGrid(d,w,h);
+}
+// A period, decimal point or checkbox is usually close to other ink. Remove
+// only small neutral islands with a clear paper margin on every side.
+function clearSpecks(d,w,h,mask){
+ const unit=Math.max(.65,Math.min(w,h)/1152),span=Math.ceil(5*unit);
+ const queue=new Int32Array(Math.ceil(22*unit*unit)+1);
+ for(let k=0,i=0;k<mask.length;k++,i+=4)mask[k]=Math.min(d[i],d[i+1],d[i+2])<248?1:0;
+ for(let k=0;k<mask.length;k++){
+  if(mask[k]!==1)continue;
+  let left=k%w,right=left,top=(k/w)|0,bottom=top,count=1,safe=true,peak=0;
+  mask[k]=2;queue[0]=k;
+  for(let n=0;n<count&&safe;n++){
+   const p=queue[n],x=p%w,y=(p/w)|0,i=4*p;
+   left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y);
+   const low=Math.min(d[i],d[i+1],d[i+2]);peak=Math.max(peak,255-low);
+   if(right-left>=2*span||bottom-top>=2*span||Math.max(d[i],d[i+1],d[i+2])-low>14){safe=false;break}
+   for(let v=Math.max(0,y-1);v<=Math.min(h-1,y+1)&&safe;v++)for(let u=Math.max(0,x-1);u<=Math.min(w-1,x+1);u++){
+    const q=v*w+u;
+    if(mask[q]!==1)continue;
+    if(count===queue.length){safe=false;break}
+    mask[q]=2;queue[count++]=q;
+   }
+  }
+  if(!safe||count===queue.length||Math.max(right-left,bottom-top)>=(peak>180?span:2*span))continue;
+  const pad=Math.ceil((peak>170?10:4)*unit);
+  let nearby=0;
+  for(let y=Math.max(0,top-pad);y<=Math.min(h-1,bottom+pad)&&safe;y++){
+   for(let x=Math.max(0,left-pad);x<=Math.min(w-1,right+pad);x++){
+    if(x>=left&&x<=right&&y>=top&&y<=bottom)continue;
+    if(mask[y*w+x]&&d[4*(y*w+x)+1]<200&&++nearby>=3){safe=false;break}
+   }
+  }
+  if(safe)for(let j=0;j<count;j++){
+   const i=4*queue[j];d[i]=d[i+1]=d[i+2]=255;
+  }
+ }
+}
+// Fit repeated, nearly horizontal or vertical rules. Reject irregular widths,
+// colored strokes and lines without perpendicular support.
+function cleanGrid(d,w,h){
+ const ratio=Math.min(1,1400/Math.max(w,h)),cols=Math.round(w*ratio),rows=Math.round(h*ratio);
+ if(Math.min(cols,rows)<260)return;
+ const gray=new Uint8Array(cols*rows);
+ for(let y=0,k=0;y<rows;y++)for(let x=0;x<cols;x++,k++){
+  const i=4*(Math.floor((y+.5)*h/rows)*w+Math.floor((x+.5)*w/cols));
+  gray[k]=(77*d[i]+150*d[i+1]+29*d[i+2])>>8;
+ }
+ const axes=[tableLines(gray,cols,rows,false),tableLines(gray,cols,rows,true)];
+ if(!axes[0]||!axes[1])return;
+ const unit=Math.max(1,Math.min(w,h)/1050),rules=[[],[]];
+ for(const vertical of [false,true]){
+  const set=axes[vertical?1:0],cross=axes[vertical?0:1];
+  const span=vertical?h:w,depth=vertical?w:h,step=vertical?1:w,stride=vertical?w:1;
+  const radius=Math.ceil(6*unit),center=new Float32Array(span),width=new Float32Array(span);
+  for(const l of set.guides){
+   const intersections=cross.guides.filter(c=>c.center*(set.n-1)>=l.start-3&&c.center*(set.n-1)<=l.end+3&&
+    l.center*(cross.n-1)>=c.start-3&&l.center*(cross.n-1)<=c.end+3);
+   if(intersections.length<2)continue;
+   const lo=Math.round(intersections[0].center*(span-1)),hi=Math.round(intersections[intersections.length-1].center*(span-1));
+   if(hi-lo<.22*span)continue;
+   const mid=Math.round(l.center*(depth-1));if(mid<=radius||mid+radius>=depth-1)continue;
+   width.fill(0,lo,hi+1);
+   const centers=[],widths=[];
+   for(let x=lo;x<=hi;x++){
+    const base=4*(x*stride+mid*step);
+    let ink=0,moment=0,runs=0,prev=false,black=0;
+    for(let j=-radius;j<=radius;j++){
+     const k=base+4*j*step,a=d[k],b=d[k+1],c=d[k+2];
+     if(Math.max(a,b,c)-Math.min(a,b,c)>15){runs=2;break}
+     const value=255-b;
+     if(value>=110&&!prev)runs++;
+     prev=value>=110;
+     if(value<88)continue;
+     if(Math.abs(j)===radius){runs=2;break}
+     ink+=value;moment+=value*j;black=Math.max(black,value);
+    }
+    if(runs!==1||black<186||ink<255*.95*unit||ink>255*4.5*unit)continue;
+    center[x]=mid+moment/ink;width[x]=ink/255;centers.push(center[x]);widths.push(width[x]);
+   }
+   if(centers.length<.88*(hi-lo))continue;
+   centers.sort((a,b)=>a-b);widths.sort((a,b)=>a-b);
+   const n=centers.length,axis=centers[n>>1],thick=widths[n>>1];
+   if(centers[Math.floor(n*.95)]-centers[Math.floor(n*.05)]>unit*3.4||widths[Math.floor(n*.9)]>1.45*thick)continue;
+   const target=Math.min(thick,Math.max(1.68*unit,thick*.84));
+   for(let i=lo;i<=hi;i++)if(Math.abs(center[i]-axis)>unit*3.5||width[i]>thick*1.63||width[i]<thick*.58)width[i]=0;
+   rules[+vertical].push({mid,lo,hi,axis,target,width:width.slice(lo,hi+1),center:center.slice(lo,hi+1)});
+  }
+ }
+ // Only straighten a junction if its original arms are present and there is no
+ // other ink in its corners. Never extend a T junction into a merged cell.
+ const radius=Math.ceil(6*unit),blend=Math.ceil(6*unit),jointSize=radius;
+ const junctions=[];
+ for(const a of rules[0])for(const b of rules[1]){
+  const x=Math.round(b.axis),y=Math.round(a.axis);
+  if(x<a.lo-radius||x>a.hi+radius||y<b.lo-radius||y>b.hi+radius)continue;
+  const left=x-a.lo>radius,right=a.hi-x>radius,top=y-b.lo>radius,bottom=b.hi-y>radius;
+  if(x<=radius||y<=radius||x>=w-radius||y>=h-radius)continue;
+  let safe=true;
+  for(let j=-jointSize;j<=jointSize&&safe;j++)for(let i=-jointSize;i<=jointSize;i++){
+   const k=4*((y+j)*w+x+i);
+   if(Math.max(d[k],d[k+1],d[k+2])-Math.min(d[k],d[k+1],d[k+2])>15||
+      (Math.min(Math.abs(i),Math.abs(j))>=jointSize-1&&d[k+1]<160)){safe=false;break}
+  }
+  function arm(line,at,sign,expected){
+   if(!expected){
+    const k=4*(y*w+x),along=4*(line===a?1:w);
+    for(let i=jointSize-1;i<=jointSize;i++)if(d[k+i*sign*along+1]<140)return false;
+    return true;
+   }
+   for(let j=jointSize+1;j<=jointSize+blend*2;j++)if(!line.width[at-line.lo+j*sign])return false;
+   return true;
+  }
+  if(!safe||!arm(a,x,-1,left)||!arm(a,x,1,right)||!arm(b,y,-1,top)||!arm(b,y,1,bottom))continue;
+  // Refuse to join across a break, a blank corner or an intentionally erased section.
+  for(let j=-jointSize;j<=jointSize&&safe;j++){
+   let row=false,col=false;
+   for(let i=-jointSize;i<=jointSize;i++){
+    if(d[4*((y+j)*w+x+i)+1]<128)row=true;
+    if(d[4*((y+i)*w+x+j)+1]<128)col=true;
+   }
+   if(((j<0?top:bottom)&&!row)||((j<0?left:right)&&!col))safe=false;
+  }
+  if(!safe)continue;
+  junctions.push({x,y,a,b,left,right,top,bottom});
+ }
+ for(const vertical of [false,true]){
+  const step=vertical?1:w,stride=vertical?w:1;
+  for(const rule of rules[+vertical]){
+   const {mid,lo,axis,target,width,center}=rule;
+   const joints=junctions.filter(t=>(vertical?t.b:t.a)===rule);
+   const atJoint=x=>joints.some(t=>Math.abs(x+lo-(vertical?t.y:t.x))<=radius);
+   let x=0;
+   while(x<width.length){
+    while(x<width.length&&!width[x])x++;
+    const first=x;
+    while(x<width.length&&width[x])x++;
+    if(x-first<blend*2)continue;
+    const start=atJoint(first)?0:Math.max(blend,Math.abs(center[first]-axis)*18);
+    const end=atJoint(x-1)?0:Math.max(blend,Math.abs(center[x-1]-axis)*18);
+    for(let i=first;i<x;i++){
+     const amount=Math.min(1,start?(i-first)/start:1,end?(x-1-i)/end:1);
+     if(!amount)continue;
+     const pos=center[i]+(axis-center[i])*amount,half=(width[i]+(target-width[i])*amount)/2;
+     const base=4*((i+lo)*stride+mid*step);
+     for(let j=-radius;j<=radius;j++){
+      const k=base+4*j*step;
+      if(d[k+1]<210&&Math.abs(mid+j-center[i])>width[i]*.5+1)continue;
+      d[k]=d[k+1]=d[k+2]=255*clamp(Math.abs(mid+j-pos)-half+.5,1);
+     }
+    }
+   }
+  }
+ }
+ for(const {x,y,a,b,left,right,top,bottom} of junctions){
+  for(let j=-jointSize;j<=jointSize;j++)for(let i=-jointSize;i<=jointSize;i++){
+   const horiz=(!i||(i<0?left:right))?clamp(a.target*.5+.5-Math.abs(y+j-a.axis),1):0;
+   const vert=(!j||(j<0?top:bottom))?clamp(b.target*.5+.5-Math.abs(x+i-b.axis),1):0;
+   const k=4*((y+j)*w+x+i);
+   d[k]=d[k+1]=d[k+2]=255*(1-Math.max(horiz,vert));
+  }
+ }
+}
 function enhance(d,w,h,mode,strength){
  if(mode==='color'||(!strength&&(mode==='shadow'||mode==='bright'||mode==='sharp')))return;
  if(mode==='invert'||mode==='bright'||mode==='gray'){
@@ -1230,6 +1424,18 @@ function enhance(d,w,h,mode,strength){
     const density=mode==='ink'?255:118+Math.min(94,edge*4)+Math.min(24,darkness*.14);
     d[i]=d[i+1]=d[i+2]=255-coverage*density;continue;
    }
+   // Reject isolated, low-contrast paper texture before it is sharpened into black dots.
+   if(darkness<82&&darkness>8&&edge>4&&Math.max(r,g,b)-Math.min(r,g,b)<19&&x>0&&x<w-1&&y>0&&y<h-1){
+    const t=l+Math.min(26,darkness*.37),a=k-w,bottom=k+w;
+    let support=0;
+    if(mono[k-1]<=t)support++;if(mono[k+1]<=t)support++;
+    if(mono[a]<=t)support++;if(mono[bottom]<=t)support++;
+    if(mono[a-1]<=t)support++;if(mono[a+1]<=t)support++;
+    if(mono[bottom-1]<=t)support++;if(mono[bottom+1]<=t)support++;
+    if(!support||(support===1&&darkness<55)){
+     d[i]=d[i+1]=d[i+2]=255;continue;
+    }
+   }
    const detail=Math.max(-32,Math.min(10,(l-near)*.75+(l-far)*.68));
    const chroma=Math.max(r,g,b)-Math.min(r,g,b);
    const neutral=clamp((46-chroma)/24,1);
@@ -1242,6 +1448,7 @@ function enhance(d,w,h,mode,strength){
    d[i]=base+(r-lum)*factor;d[i+1]=base+(g-lum)*factor;d[i+2]=base+(b-lum)*factor;
   }
  }
+ if(mode==='hd')cleanPaper(d,w,h,mono);
 }
 `
 
