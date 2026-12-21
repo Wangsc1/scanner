@@ -689,20 +689,33 @@ function paint(c,lines,w,h){
  for(const line of lines){if(!line.length)continue;c.beginPath();c.moveTo(line[0][0]*w,line[0][1]*h);for(const [x,y] of line)c.lineTo(x*w,y*h);c.stroke()}
  c.restore();
 }
-function documentColor(d,w,h){
- const size=Math.max(12,Math.round(Math.min(w,h)/20)),cols=Math.ceil(w/size),rows=Math.ceil(h/size);
- const paper=new Float32Array(cols*rows*3),hist=new Uint32Array(256),stride=Math.max(1,Math.floor(size/32));
+function paperLight(d,w,h,erase){
+ const size=Math.max(6,Math.round(Math.min(w,h)/100)),cols=Math.ceil(w/size),rows=Math.ceil(h/size);
+ const paper=new Float32Array(cols*rows*3),hist=new Uint32Array(256),stride=Math.max(1,Math.floor(size/14));
+ const colorTiles=erase?new Float32Array(cols*rows):null;
+ // A fixed minimum paper brightness turns the dark side of an underexposed page black.
+ const step=Math.max(1,Math.floor(Math.min(w,h)/96));
+ let rank=0;
+ for(let y=0;y<h;y+=step)for(let x=0;x<w;x+=step){hist[d[4*(y*w+x)+1]]++;rank++}
+ let bright=255;
+ rank*=.12;
+ while(bright>0&&(rank-=hist[bright])>0)bright--;
+ const low=Math.max(28,bright*.24);
  // The brightest pixel can be glare. Use the bright, low-chroma paper samples in each tile.
  for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){
   const x0=x*size,y0=y*size,x1=Math.min(w,x0+size),y1=Math.min(h,y0+size),t=3*(y*cols+x);
-  hist.fill(0);let samples=0;
+  hist.fill(0);let samples=0,colors=0;
   for(let j=y0;j<y1;j+=stride)for(let k=x0;k<x1;k+=stride){
    const i=(j*w+k)*4,r=d[i],g=d[i+1],b=d[i+2],l=(77*r+150*g+29*b)>>8;
-   if(l<92||Math.max(r,g,b)-Math.min(r,g,b)>Math.min(65,l*.32))continue;
+   const range=Math.max(r,g,b)-Math.min(r,g,b);
+   if(erase&&range>Math.max(20,l*.42))colors++;
+   if(l<low||range>Math.min(65,l*.32))continue;
    hist[l]++;samples++;
   }
-  if(samples*stride*stride<(x1-x0)*(y1-y0)*.10)continue;
-  let quantile=0,rank=samples*.79;
+  const area=Math.ceil((x1-x0)/stride)*Math.ceil((y1-y0)/stride);
+  if(colorTiles)colorTiles[y*cols+x]=colors/area;
+  if(samples<area*.12)continue;
+  let quantile=0,rank=samples*.74;
   while(quantile<255&&(rank-=hist[quantile])>0)quantile++;
   let nr=0,ng=0,nb=0,n=0;
   for(let j=y0;j<y1;j+=stride)for(let k=x0;k<x1;k+=stride){
@@ -712,101 +725,138 @@ function documentColor(d,w,h){
   }
   if(n){paper[t]=nr/n;paper[t+1]=ng/n;paper[t+2]=nb/n}
  }
- // Interpolate across small colored stamps and dark markings instead of treating them as paper.
- const white=paper.slice();
+ // Fill missing paper estimates through colored headers and other opaque regions.
+ const observed=paper.slice();
+ for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){
+  const t=(y*cols+x)*3;if(observed[t])continue;
+  let n=0;
+  for(let r=1;r<=12&&n<3;r++){
+   for(const a of [y>=r?t-3*r*cols:-1,y+r<rows?t+3*r*cols:-1,x>=r?t-3*r:-1,x+r<cols?t+3*r:-1]){
+    if(a<0||!observed[a])continue;
+    for(let c=0;c<3;c++)paper[t+c]+=observed[a+c];
+    n++;
+   }
+  }
+  if(n)for(let c=0;c<3;c++)paper[t+c]/=n;
+ }
+ // Close small dark gaps left by dense print without spreading glare across the page.
+ const peaks=new Float32Array(cols*rows),white=new Float32Array(paper.length);
+ for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){
+  let peak=0;
+  for(let j=Math.max(0,y-1);j<=Math.min(rows-1,y+1);j++)for(let k=Math.max(0,x-1);k<=Math.min(cols-1,x+1);k++){
+   peak=Math.max(peak,paper[(j*cols+k)*3+1]);
+  }
+  peaks[y*cols+x]=peak;
+ }
  for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){
   const t=(y*cols+x)*3;
-  let n=0,r=0,g=0,b=0;
+  let n=0,r=0,g=0,b=0,level=255;
   for(let j=Math.max(0,y-1);j<=Math.min(rows-1,y+1);j++)for(let k=Math.max(0,x-1);k<=Math.min(cols-1,x+1);k++){
-   const a=(j*cols+k)*3;if(!paper[a])continue;
+   const a=(j*cols+k)*3;
+   level=Math.min(level,peaks[j*cols+k]);
+   if(!paper[a])continue;
    const weight=a===t?6:1;
    r+=weight*paper[a];g+=weight*paper[a+1];b+=weight*paper[a+2];n+=weight;
   }
-  white[t]=n?r/n:255;white[t+1]=n?g/n:255;white[t+2]=n?b/n:255;
+  if(!n){white[t]=white[t+1]=white[t+2]=255;continue}
+  const scale=Math.max(1/n,level/g);
+  white[t]=r*scale;white[t+1]=g*scale;white[t+2]=b*scale;
  }
- const radius=Math.min(3,Math.max(1,Math.round(Math.min(w,h)/850)));
- const mono=new Uint8Array(w*h);
+ // Protect large printed color fields, not just individual dense strokes.
+ const solid=erase?new Uint8Array(cols*rows):null;
+ if(erase)for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){
+  const y0=Math.max(0,y-2),y1=Math.min(rows,y+3),x0=Math.max(0,x-2),x1=Math.min(cols,x+3);
+  let coverage=0;
+  for(let j=y0;j<y1;j++)for(let k=x0;k<x1;k++)coverage+=colorTiles[j*cols+k];
+  if(coverage>(y1-y0)*(x1-x0)*.62){
+   for(let j=y0;j<y1;j++)solid.fill(1,j*cols+x0,j*cols+x1);
+  }
+ }
+ return {white,size,cols,rows,solid};
+}
+function sharpen(d,w,h,mono,strength){
+ // Thresholded unsharp mask in luminance, with less gain on the bright side of a stroke.
+ const radius=Math.max(1,Math.min(3,Math.round(Math.min(w,h)/1100)));
  for(let y=0,k=0;y<h;y++){
-  for(let x=0,i=y*w*4;x<w;x++,k++,i+=4)mono[k]=(77*d[i]+150*d[i+1]+29*d[i+2])>>8;
+  const up=Math.min(radius,y)*w,down=Math.min(radius,h-1-y)*w;
+  for(let x=0;x<w;x++,k++){
+   const a=k-Math.min(radius,x),b=k+Math.min(radius,w-1-x);
+   const soft=(4*mono[k]+2*(mono[a]+mono[b]+mono[k-up]+mono[k+down])+mono[a-up]+mono[b-up]+mono[a+down]+mono[b+down])/16;
+   const diff=mono[k]-soft;
+   if(Math.abs(diff)<=6)continue;
+   const delta=strength*(diff<0?-Math.min(46,(-diff-6)*1.8):Math.min(22,(diff-6)*1.25));
+   const i=4*k;d[i]+=delta;d[i+1]+=delta;d[i+2]+=delta;
+  }
  }
+}
+function enhance(d,w,h,mode,strength){
+ if(mode==='color'||(!strength&&(mode==='shadow'||mode==='bright'||mode==='sharp')))return;
+ if(mode==='invert'||mode==='bright'||mode==='gray'){
+  const lut=new Uint8ClampedArray(256);
+  if(mode==='bright')for(let j=0;j<256;j++){
+   const gamma=1-.52*strength*clamp(j/60,1);
+   lut[j]=255*Math.pow(j/255,gamma);
+  }
+  for(let i=0;i<d.length;i+=4){
+   if(mode==='gray')d[i]=d[i+1]=d[i+2]=.2125*d[i]+.7154*d[i+1]+.0721*d[i+2];
+   else for(let j=i;j<i+3;j++)d[j]=mode==='invert'?255-d[j]:lut[d[j]];
+  }
+  return;
+ }
+ const needsEdges=mode!=='shadow'&&mode!=='erase';
+ const mono=new Uint8Array(needsEdges?w*h:0);
+ for(let k=0;k<mono.length;k++){
+  const i=k*4;mono[k]=(77*d[i]+150*d[i+1]+29*d[i+2])>>8;
+ }
+ if(mode==='sharp')return sharpen(d,w,h,mono,strength);
+ const {white,size,cols,rows,solid}=paperLight(d,w,h,mode==='erase');
+ const radius=Math.min(3,Math.max(1,Math.round(Math.min(w,h)/850)));
  const row=new Float32Array(3*cols);
  for(let y=0,k=0;y<h;y++){
   const v=clamp((y+.5)/size-.5,rows-1),top=Math.floor(v),bot=Math.min(top+1,rows-1),fy=v-top;
   for(let i=0;i<row.length;i++)row[i]=white[top*row.length+i]*(1-fy)+white[bot*row.length+i]*fy;
   for(let x=0;x<w;x++,k++){
    const i=k*4,u=clamp((x+.5)/size-.5,cols-1),left=Math.floor(u),right=Math.min(left+1,cols-1),fx=u-left;
+   const wr=Math.max(34,row[left*3]*(1-fx)+row[right*3]*fx);
+   const wg=Math.max(34,row[left*3+1]*(1-fx)+row[right*3+1]*fx);
+   const wb=Math.max(34,row[left*3+2]*(1-fx)+row[right*3+2]*fx);
+   const r=d[i]*255/wr,g=d[i+1]*255/wg,b=d[i+2]*255/wb;
+   if(mode==='shadow'){
+    // Correct illumination more than contrast; leave neutral paper and saturated ink distinct.
+    const peak=Math.max(1,r,g,b),mix=strength*(2-strength);
+    const gain=Math.min(255/peak,1.14-30/Math.max(130,peak));
+    d[i]+=mix*(r*gain-d[i]);d[i+1]+=mix*(g*gain-d[i+1]);d[i+2]+=mix*(b*gain-d[i+2]);continue;
+   }
+   if(mode==='erase'){
+    // Test hue relative to the local paper so warm light is not mistaken for red ink.
+    if(solid[Math.floor(y/size)*cols+Math.floor(x/size)])continue;
+    const high=Math.max(r,g,b),range=high-Math.min(r,g,b);
+    if(range<12||high<44)continue;
+    const pen=high===r?1.3-Math.abs(g-b)/range*1.6:high===b?1.65-(r-g)/range*1.8:0;
+    const weight=clamp(pen,1)*clamp((range-.07*high)/(.14*high),1)*clamp((high-44)/32,1);
+    d[i]+=weight*(wr-d[i]);d[i+1]+=weight*(wg-d[i+1]);d[i+2]+=weight*(wb-d[i+2]);continue;
+   }
    const l=mono[k],near=(mono[x?k-1:k]+mono[x<w-1?k+1:k]+mono[y?k-w:k]+mono[y<h-1?k+w:k])*.25;
    const far=(mono[x>=radius?k-radius:k]+mono[x+radius<w?k+radius:k]+mono[y>=radius?k-w*radius:k]+mono[y+radius<h?k+w*radius:k])*.25;
+   const lum=.299*r+.587*g+.114*b,darkness=Math.max(0,255-lum),edge=Math.max(0,near-l,far-l);
+   const grain=clamp((115-wg)*.13,11);
+   if(mode==='ink'||mode==='save'){
+    // A soft threshold keeps faint contours; save ink on solid interiors first.
+    const contrast=darkness+Math.min(9,edge*.7)+Math.min(0,near-l)*.16;
+    const coverage=clamp((contrast-14-grain)/15,1);
+    const density=mode==='ink'?255:118+Math.min(94,edge*4)+Math.min(24,darkness*.14);
+    d[i]=d[i+1]=d[i+2]=255-coverage*density;continue;
+   }
    const detail=Math.max(-32,Math.min(10,(l-near)*.75+(l-far)*.68));
-   const r=d[i]*255/Math.max(92,row[left*3]*(1-fx)+row[right*3]*fx);
-   const g=d[i+1]*255/Math.max(92,row[left*3+1]*(1-fx)+row[right*3+1]*fx);
-   const b=d[i+2]*255/Math.max(92,row[left*3+2]*(1-fx)+row[right*3+2]*fx);
-   const lum=.299*r+.587*g+.114*b;
    const chroma=Math.max(r,g,b)-Math.min(r,g,b);
-   const darkness=Math.max(0,255-lum);
-   // Separate paper and ink after local white balance. Keep a soft ramp for fine strokes.
    const neutral=clamp((46-chroma)/24,1);
-   const edge=Math.max(0,near-l,far-l);
-   const floor=clamp(21-edge*2,16);
-   const coverage=clamp((darkness-detail-floor)/(98-floor),1);
+   const floor=clamp(21-edge*2,16)+grain;
+   const coverage=clamp((darkness-detail-floor)/(91-floor),1);
    const ink=255*(1-coverage);
    if(neutral===1){d[i]=d[i+1]=d[i+2]=ink;continue}
    const color=255-darkness*1.16+detail+clamp((lum-232)/17,1)*6;
    const base=ink*neutral+color*(1-neutral),factor=1.1*(1-neutral);
    d[i]=base+(r-lum)*factor;d[i+1]=base+(g-lum)*factor;d[i+2]=base+(b-lum)*factor;
-  }
- }
-}
-function enhance(d,w,h,mode,strength){
- if(mode==='color')return;
- if(mode==='hd')return documentColor(d,w,h);
- const n=w*h;
- if(mode==='invert'||mode==='bright'||mode==='gray'){
-  for(let i=0;i<d.length;i+=4){
-   if(mode==='gray')d[i]=d[i+1]=d[i+2]=.299*d[i]+.587*d[i+1]+.114*d[i+2];
-   else for(let j=i;j<i+3;j++)d[j]=mode==='invert'?255-d[j]:d[j]+strength*.85*(255-d[j])*Math.sqrt(d[j]/255);
-  }
-  return;
- }
- const mono=new Uint8Array(n),block=Math.max(8,Math.round(Math.min(w,h)/23)),cols=Math.ceil(w/block),rows=Math.ceil(h/block);
- const paper=new Uint8Array(cols*rows);
- for(let y=0,k=0;y<h;y++)for(let x=0;x<w;x++,k++){
-  const i=k*4,l=(77*d[i]+150*d[i+1]+29*d[i+2])>>8,b=((y/block)|0)*cols+((x/block)|0);
-  mono[k]=l;if(l>paper[b])paper[b]=l;
- }
- // A broad ink stroke can fill an entire tile. Estimate paper from adjacent rows and columns too.
- if(mode==='erase'){
-  const local=paper.slice();
-  for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){
-   const k=y*cols+x;
-   const across=Math.min(local[y*cols+Math.max(0,x-2)],local[y*cols+Math.min(cols-1,x+2)]);
-   const down=Math.min(local[Math.max(0,y-2)*cols+x],local[Math.min(rows-1,y+2)*cols+x]);
-   paper[k]=Math.max(local[k],across,down);
-  }
- }
- // Interpolate the local paper brightness to avoid seams across uneven illumination.
- for(let y=0,k=0;y<h;y++){
-  const v=clamp(y/block-.5,rows-1),top=(v|0)*cols,bot=Math.min(top+cols,(rows-1)*cols),fy=v-(v|0);
-  for(let x=0;x<w;x++,k++){
-   const i=k*4,l=mono[k],u=clamp(x/block-.5,cols-1),left=u|0,right=Math.min(left+1,cols-1),fx=u-left;
-   const bg=(paper[top+left]*(1-fx)+paper[top+right]*fx)*(1-fy)+(paper[bot+left]*(1-fx)+paper[bot+right]*fx)*fy;
-   const near=(mono[x?k-1:k]+mono[x<w-1?k+1:k]+mono[y?k-w:k]+mono[y<h-1?k+w:k])*.25;
-   const detail=l-near;
-   if(mode==='ink'||mode==='save'){
-    const dark=l<Math.max(58,bg*(mode==='save' ? .78 : .87));
-    const value=!dark?255:mode==='ink'?0:detail < -8?42:112;
-    d[i]=d[i+1]=d[i+2]=value;
-   }else if(mode==='erase'){
-    const r=d[i],g=d[i+1],b=d[i+2],chroma=Math.max(b-Math.max(r,g),r-Math.max(b,g));
-    const weight=clamp((chroma-14)/32,1),blank=Math.max(165,bg);
-    for(let j=i;j<i+3;j++)d[j]+=weight*(blank-d[j]);
-   }else if(mode==='sharp'){
-    const delta=detail*strength*2.7;
-    for(let j=i;j<i+3;j++)d[j]+=delta;
-   }else{
-    const scale=1+(252/Math.max(92,bg)-1)*strength;
-    for(let j=i;j<i+3;j++)d[j]*=scale;
-   }
   }
  }
 }
