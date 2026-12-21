@@ -252,7 +252,7 @@ function FilterStrip({ page, choose }: { page: Page, choose: ChooseFilter }) {
         const result = await renderImages(source, page.edits ?? modified(undefined, 'color'), 'samples')
         if (!cancelled) {
           setImages(result.map(data => UIImage.fromData(data)))
-          if (!page.edits?.crop) void detectStill(page.working).catch(() => null)
+          if (!page.edits?.crop) void detectStill(page.original).catch(() => null)
         }
       } catch {
         if (!cancelled) setImages([])
@@ -486,7 +486,7 @@ function Scanner() {
         raw = { ...raw, working: raw.original }
       }
       if (points === undefined) {
-        try { points = await detectStill(raw.working, source === 'album') } catch { points = null }
+        try { points = await detectStill(raw.original, source === 'album') } catch { points = null }
       }
       let result: Page
       if (reviewed || points || mode !== 'color') {
@@ -616,7 +616,7 @@ function Scanner() {
 
   async function processed(item: Page, edits?: Edits) {
     if (edits?.mode === 'hd' && !edits.crop) {
-      const points = await detectStill(item.working).catch(() => null)
+      const points = await detectStill(item.original).catch(() => null)
       if (points) {
         let geometry: Edits = { ...modified(undefined, 'hd'), points }
         for (let i = 0; i < edits.turns; i++) geometry = modified(geometry, 'rotate')

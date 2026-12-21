@@ -162,10 +162,14 @@ function outsideInk(gray,w,h,p){
  }
  return false;
 }
-function paperCorners(input,w,h,allowPartial=false,proposal=false){
- const count=w*h,gray=new Uint8Array(count),hist=new Uint32Array(256);
+// For stills, collect all plausible hulls of a scalar field instead of taking
+// the largest. Preview keeps its three cuts and cheap edge check.
+function paperCorners(input,w,h,allowPartial=false,proposals=null,extra){
+ const count=w*h,gray=proposals?input:new Uint8Array(count),hist=new Uint32Array(256);
  let total=0;
- for(let k=0,i=0;k<count;k++,i+=4){
+ if(proposals){
+  for(let k=0;k<count;k++){hist[gray[k]]++;total+=gray[k]}
+ }else for(let k=0,i=0;k<count;k++,i+=4){
   const value=(input[i]*77+input[i+1]*150+input[i+2]*29)>>8;
   gray[k]=value;hist[value]++;total+=value;
  }
@@ -175,7 +179,7 @@ function paperCorners(input,w,h,allowPartial=false,proposal=false){
   const delta=(total-sum)/(count-n)-sum/n,score=n*(count-n)*delta*delta;
   if(score>peak){peak=score;threshold=i}
  }
- if(Math.sqrt(peak)/count<10)return null;
+ if(Math.sqrt(peak)/count<(proposals?4:10))return null;
  const cross=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
  function polygon(boundary){
   boundary.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
@@ -203,7 +207,7 @@ function paperCorners(input,w,h,allowPartial=false,proposal=false){
   for(let i=0;i<4;i++){
    const a=p[i],b=p[(i+1)%4],c=p[(i+2)%4],dx=b[0]-a[0],dy=b[1]-a[1],len=Math.hypot(dx,dy);
    if(len<Math.min(w,h)*.22||cross(a,b,c)<.55*len*Math.hypot(c[0]-b[0],c[1]-b[1]))return 0;
-   if(proposal)continue;
+   if(proposals)continue;
    const nx=-dy/len,ny=dx/len;let strong=0,seen=0;
    for(let j=1;j<=16;j++){
     const x=a[0]+dx*j/17,y=a[1]+dy*j/17;
@@ -220,12 +224,19 @@ function paperCorners(input,w,h,allowPartial=false,proposal=false){
    }
    quality+=strong/seen;
   }
-  if(proposal)return area;
+  if(proposals)return area;
   return printedFrame(gray,w,h,p)?0:area*(quality/4);
  }
  let best=0,result=null;
  const queue=new Int32Array(count),visited=new Uint8Array(count);
- for(const cut of new Set([threshold,Math.min(246,threshold+22),Math.max(30,threshold-22)])){
+ const cuts=extra?[threshold,extra]:[threshold,Math.min(246,threshold+22),Math.max(30,threshold-22)];
+ if(proposals){
+  // When the global split isolates ink instead of paper, also probe just
+  // below the bright mode (often close to a pale desk).
+  let bright=255,n=hist[255];while(n<count*.12)n+=hist[--bright];
+  cuts.push(bright-10);
+ }
+ for(const cut of new Set(cuts)){
   visited.fill(0);
   for(let start=0;start<count;start++){
    if(visited[start]||gray[start]<=cut)continue;
@@ -243,7 +254,10 @@ function paperCorners(input,w,h,allowPartial=false,proposal=false){
    for(let y=0;y<h;y++)if(right[y]>=0){boundary.push([left[y],y]);if(left[y]!==right[y])boundary.push([right[y],y])}
    const p=polygon(boundary);if(!p)continue;
    const quality=scoreEdges(p);
-   if(quality>best){best=quality;result=p.map(([x,y])=>[x/(w-1),y/(h-1)])}
+   if(quality>best){
+    result=p.map(([x,y])=>[x/(w-1),y/(h-1)]);
+    if(proposals)proposals.push(result);else best=quality;
+   }
   }
  }
  return result;
@@ -385,6 +399,33 @@ function clippedSheet(pixels,w,h,mask){
  if(!top&&!right&&!bottom&&!left)return null;
  return [[left,top],[1-right,top],[1-right,1-bottom],[left,1-bottom]];
 }
+// Check both sides: a flush title can be mistaken for desk either here
+// or by the editor's seam search. A colorful desk usually extends farther
+// than a printed stripe and keeps its hue through a shadow.
+function printedBand(pixels,w,h,p){
+ const clipped=([x,y])=>x<1||x>w-2||y<1||y>h-2;
+ const clamp=(v,n)=>Math.max(0,Math.min(n-1,Math.round(v)));
+ function chroma(k,j){
+  let r=pixels[k],g=pixels[k+1],b=pixels[k+2];
+  if(j!=null){r-=pixels[j];g-=pixels[j+1];b-=pixels[j+2]}
+  return Math.max(r,g,b)-Math.min(r,g,b);
+ }
+ for(let i=0;i<4;i++){
+  const [a,b,c,d]=[0,1,2,3].map(j=>p[(i+j)%4]);
+  const full=clipped(a)&&clipped(b);
+  let hits=0;
+  for(let n=1;n<=16;n++){
+   const t=n/17,x=a[0]+t*(b[0]-a[0]),y=a[1]+t*(b[1]-a[1]);
+   const dx=d[0]+t*(c[0]-d[0])-x,dy=d[1]+t*(c[1]-d[1])-y;
+   const at=f=>4*(clamp(y+f*dy,h)*w+clamp(x+f*dx,w));
+   const outer=at(-.008),inner=at(.01);
+   if((chroma(inner)>56&&chroma(inner,at(.075))>48)||
+      (chroma(outer)>56&&(full||chroma(outer,at(-.18))>48)))hits++;
+  }
+  if(hits>=9)return true;
+ }
+ return false;
+}
 // Proposals can come from binary masks. Always check against the actual image.
 function safeOutline(pixels,w,h,points,gray){
  if(!usableQuad(points,w,h))return false;
@@ -393,61 +434,143 @@ function safeOutline(pixels,w,h,points,gray){
   gray=new Uint8Array(w*h);
   for(let k=0,i=0;k<gray.length;k++,i+=4)gray[k]=(77*pixels[i]+150*pixels[i+1]+29*pixels[i+2])>>8;
  }
- return !printedFrame(gray,w,h,p)&&!outsideInk(gray,w,h,p);
+ return !printedFrame(gray,w,h,p)&&!printedBand(pixels,w,h,p)&&!outsideInk(gray,w,h,p);
 }
-// Score proposals against both the foreground mask and the sustained contrast across each side.
+function edgeRGB(data,a,b){
+ return (Math.abs(data[a]-data[b])+Math.abs(data[a+1]-data[b+1])+Math.abs(data[a+2]-data[b+2]))/3;
+}
+// Prefer continuous, sustained edges, with support near both ends. The mask
+// is a soft prior: it can miss a white-on-white page or a colored letterhead.
 function sheetOutline(canvas,pixels,w,h){
- const prior=sheetMask(canvas),bands=new Uint8ClampedArray(pixels.length),luma=new Uint8Array(w*h);
- const at=(x,y)=>prior[4*(Math.floor(y*80/h)*80+Math.floor(x*80/w))];
- for(let y=0,k=0;y<h;y++)for(let x=0;x<w;x++,k+=4){
-  const r=pixels[k],g=pixels[k+1],b=pixels[k+2];
-  const gray=(77*r+150*g+29*b)/256,sat=Math.max(r,g,b)-Math.min(r,g,b);
-  luma[k>>2]=gray;
-  bands[k]=bands[k+1]=bands[k+2]=.44*at(x,y)+.56*(gray-1.6*sat);
+ const prior=sheetMask(canvas),bands=new Uint8ClampedArray(w*h),luma=new Uint8Array(w*h),peak=new Uint8Array(w*h);
+ const at=k=>prior[4*(Math.floor((k/w|0)*80/h)*80+Math.floor(k%w*80/w))];
+ for(let k=0,i=0;k<luma.length;k++,i+=4){
+  const r=pixels[i],g=pixels[i+1],b=pixels[i+2];
+  peak[k]=Math.max(r,g,b);
+  luma[k]=(77*r+150*g+29*b)>>8;
+  bands[k]=.44*at(k)+.56*(luma[k]-1.6*(peak[k]-Math.min(r,g,b)));
  }
- const original=paperCorners(pixels,w,h)??documentEdges(pixels,w,h);
- const candidates=[original,paperCorners(bands,w,h,true,true),paperCorners(bands.map(x=>x>110?255:0),w,h,true,true)];
+ const candidates=[],depth=Math.max(6,Math.round(Math.min(w,h)*.034));
+ paperCorners(luma,w,h,true,candidates);
+ paperCorners(bands,w,h,true,candidates,110);
+ paperCorners(peak,w,h,true,candidates,120);
+ const partial=documentEdges(pixels,w,h);
+ if(partial)candidates.push(partial);
  let best=null,quality=0;
  for(const points of candidates){
-  if(!safeOutline(pixels,w,h,points,luma))continue;
-  let supported=0,sum=0;
+  if(!usableQuad(points,w,h))continue;
+  let sum=0,area=0,weakest=1;
   for(let side=0;side<4;side++){
    const [x0,y0]=points[side],[x1,y1]=points[(side+1)%4];
+   area+=x0*y1-y0*x1;
    const dx=(x1-x0)*(w-1),dy=(y1-y0)*(h-1),len=Math.hypot(dx,dy),nx=-dy/len,ny=dx/len;
-   let hits=0,score=0;
+   let hits=0,score=0,ends=0;
    for(let j=1;j<=32;j++){
     const x=x0*(w-1)+j*dx/33,y=y0*(h-1)+j*dy/33;
     function sample(d){
-     const u=Math.round(x+nx*d),v=Math.round(y+ny*d);return u<0||u>=w||v<0||v>=h?-1:4*(v*w+u);
+     const u=Math.round(x+nx*d),v=Math.round(y+ny*d);return u<0||u>=w||v<0||v>=h?-1:v*w+u;
     }
-    const depth=Math.max(6,Math.round(Math.min(w,h)*.034)),a=sample(depth),b=sample(-depth);
-    if(a<0||b<0)continue;
-    let diff=0;for(let ch=0;ch<3;ch++)diff+=Math.abs(pixels[a+ch]-pixels[b+ch]);
-    const confidence=(at(a/4%w,Math.floor(a/4/w))-at(b/4%w,Math.floor(b/4/w)))/255;
-    if(diff<36||confidence<-.18)continue;
-    hits++;score+=Math.min(1,diff/150)*.5+confidence*.5;
+    const a=sample(4),b=sample(-4);if(a<0||b<0)continue;
+    const c=sample(depth),d=sample(-depth),inside=c<0?a:c,outside=d<0?b:d;
+    const diff=Math.min(edgeRGB(pixels,4*a,4*b),edgeRGB(pixels,4*inside,4*outside));
+    const confidence=(at(inside)-at(outside))/255;
+    if(diff<9||confidence<-.25||(luma[a]<=luma[b]&&diff<24))continue;
+    hits++;score+=.5+.25*Math.min(1,diff/48)+.25*confidence;
+    if(j<=8)ends|=1;if(j>24)ends|=2;
    }
-   if(hits>=16)supported++;
-   sum+=score/32;
+   if(points!==partial&&(hits<16||ends!==3)){sum=-Infinity;break}
+   sum+=score/32;weakest=Math.min(weakest,score/32);
   }
-  if(points===original)sum+=.16;
-  else if(supported<3||sum<1.6)continue;
-  if(sum>quality){quality=sum;best=points}
+  const rank=sum+weakest+.35*area;
+  if(rank>quality&&safeOutline(pixels,w,h,points,luma)){quality=rank;best=points}
  }
  if(best)return best;
  const clipped=clippedSheet(pixels,w,h,prior);
  return safeOutline(pixels,w,h,clipped,luma)?clipped:null;
+}
+// Sample a narrow strip in original image coordinates, not a second full
+// bitmap. In strip space x runs along the edge and positive y is inward.
+function refineSheet(input,w,h,points){
+ const scale=Math.min(1,4096/Math.max(w,h)),span=scale*Math.min(w,h);
+ const radius=Math.max(4,Math.ceil(span*.013)),step=Math.max(1,Math.round(span*.001)),mid=radius+4*step;
+ const strip=document.createElement('canvas'),ctx=strip.getContext('2d',{willReadFrequently:true});
+ strip.width=Math.ceil(Math.hypot(w,h)*scale);strip.height=2*mid+1;
+ function fit([u,v],side){
+  const [a,b]=points[(side+1)%4],x=u*(w-1),y=v*(h-1),dx=a*(w-1)-x,dy=b*(h-1)-y;
+  const len=Math.hypot(dx,dy),tx=dx/len,ty=dy/len;
+  ctx.resetTransform();ctx.clearRect(0,0,strip.width,strip.height);
+  ctx.setTransform(scale*tx,-scale*ty,scale*ty,scale*tx,.5-scale*(tx*(x+.5)+ty*(y+.5)),mid+.5+scale*(ty*(x+.5)-tx*(y+.5)));
+  ctx.drawImage(input,0,0);
+  const width=Math.ceil(len*scale),stride=4*width,data=ctx.getImageData(0,0,width,strip.height).data;
+  const hits=[];
+  for(let j=0;j<48;j++){
+   const t=(j+1)/49,center=mid*stride+4*Math.min(width-1,Math.round(t*len*scale)),r=step*stride;
+   let peak=7,offset=0;
+   function strength(d){
+    const k=center+d*stride;
+    if(!data[k-4*r+3]||!data[k+4*r+3])return 0;
+    return Math.min(edgeRGB(data,k-r,k+r),edgeRGB(data,k-4*r,k+2*r),edgeRGB(data,k-2*r,k+4*r));
+   }
+   for(let d=-radius;d<=radius;d++){
+    const value=strength(d)*(1-.3*Math.abs(d)/radius);
+    if(value>peak){peak=value;offset=d}
+   }
+   if(peak<=7)continue;
+   // Center the response across a blurred step instead of rounding its peak.
+   let sum=0,moment=0;
+   for(let d=offset-step;d<=offset+step;d++){const weight=strength(d);sum+=weight;moment+=weight*d}
+   hits.push([t,moment/sum]);
+  }
+  // Fit only if independent sections agree, including both corner regions.
+  const tol=Math.max(1.2,span*.0009);
+  let best=[];
+  for(let i=0;i<hits.length;i+=2)for(let j=i+1;j<hits.length;j+=2){
+   const [t,d]=hits[i],[q,e]=hits[j];if(q-t<.42)continue;
+   const slope=(e-d)/(q-t),inliers=hits.filter(([u,v])=>Math.abs(v-d-slope*(u-t))<tol);
+   if(inliers.length>best.length)best=inliers;
+  }
+  if(best.length<26||best[2][0]>.24||best[best.length-3][0]<.76)return null;
+  let sx=0,sy=0,sxx=0,sxy=0;
+  for(const [t,d] of best){sx+=t;sy+=d;sxx+=t*t;sxy+=t*d}
+  const slope=(best.length*sxy-sx*sy)/(best.length*sxx-sx*sx),base=(sy-slope*sx)/best.length;
+  if(Math.max(base,base+slope)>radius*.55||Math.min(base,base+slope)<-radius)return null;
+  const nx=-ty-tx*slope/(scale*len),ny=tx-ty*slope/(scale*len);
+  return [nx,ny,nx*x+ny*y+base/scale];
+ }
+ const lines=points.map(fit);strip.width=1;
+ return points.map((point,i)=>{
+  const left=lines[(i+3)%4],right=lines[i];
+  if(!left||!right||point.some(v=>v===0||v===1))return point;
+  const [a,b,c]=left,[d,e,f]=right,det=a*e-b*d;
+  const x=(c*e-b*f)/det,y=(a*f-c*d)/det;
+  if(x<0||x>w-1||y<0||y>h-1||Math.hypot(x-point[0]*(w-1),y-point[1]*(h-1))*scale>radius*1.6)return point;
+  return [x/(w-1),y/(h-1)];
+ });
 }
 function locateDocument(input,align=false){
  const w=input.naturalWidth||input.width,h=input.naturalHeight||input.height;
  const scale=Math.min(1,640/Math.max(w,h)),canvas=document.createElement('canvas');
  const W=canvas.width=Math.round(w*scale),H=canvas.height=Math.round(h*scale);
  if(Math.min(W,H)<100)return null;
- const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(input,0,0,W,H);
+ const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.imageSmoothingQuality='high';ctx.drawImage(input,0,0,W,H);
  const pixels=ctx.getImageData(0,0,W,H).data;
  const paper=sheetOutline(canvas,pixels,W,H);
- const points=align?alignContent(pixels,W,H,paper):paper;
- return usableQuad(points,w,h)?points:null;
+ // Fit the actual perimeter before using line directions: a warped table
+ // can point well inside a straight page, beyond the local search radius.
+ let physical=paper;
+ if(paper){
+  const fitted=refineSheet(input,w,h,paper);
+  if(!usableQuad(fitted,w,h))return null;
+  if(safeOutline(pixels,W,H,fitted))physical=fitted;
+  // refineSheet retains the original point for every unsupported corner.
+  if(physical.every((p,i)=>p!==paper[i]))return physical;
+ }
+ if(!align)return physical;
+ const aligned=alignContent(pixels,W,H,paper);
+ if(aligned===paper||!safeOutline(pixels,W,H,aligned))return physical;
+ if(!paper)return aligned;
+ const adjusted=refineSheet(input,w,h,aligned).map((p,i)=>physical[i]!==paper[i]?physical[i]:p);
+ return safeOutline(pixels,W,H,adjusted)?adjusted:physical;
 }
 `
 
@@ -572,6 +695,7 @@ function alignContent(input,w,h,paper){
 
 const detected = new WeakMap<Data, Promise<number[][] | null>>()
 
+// Pass the original JPEG: only the proposal stage is downsampled to 640 px.
 export function detectStill(source: Data, align = true) {
   if (!align) return findEdges(source, false)
   const previous = detected.get(source)

@@ -195,7 +195,7 @@ function verifySeams(src,w,h,frame,bounds){
   const depth=horizontal?height:width,limit=Math.min(32,Math.ceil(depth*.014));
   const a=horizontal?bounds[3]:bounds[0],b=horizontal?bounds[1]:bounds[2];
   const first=a?a[sign>0?0:a.length-1]:0,last=b?1+b[sign>0?0:b.length-1]:1;
-  const inset=new Uint8Array(line.length);
+  const inset=new Uint8Array(line.length),mark=new Uint8Array(line.length);
   for(let k=0;k<=end;k++){
    const pos=first+(last-first)*k/end,base=(sign>0?0:1)+line[k];
    const at=n=>horizontal?sample(pos,base+sign*n/depth):sample(base+sign*n/depth,pos);
@@ -203,13 +203,19 @@ function verifySeams(src,w,h,frame,bounds){
    if(outside<0||near<0||edge<0||inside<0||beyond<0)continue;
    const gap=distance(outside,inside);
    // Ink touching the boundary can match the desk in brightness, but not in hue.
-   const dr=src[edge]-src[outside],dg=src[edge+1]-src[outside+1],db=src[edge+2]-src[outside+2];
-   if(Math.max(dr,dg,db)-Math.min(dr,dg,db)>48)continue;
+   function colored(i){
+    const dr=src[i]-src[outside],dg=src[i+1]-src[outside+1],db=src[i+2]-src[outside+2];
+    return Math.max(dr,dg,db)-Math.min(dr,dg,db)>48;
+   }
+   if(colored(edge)){mark[k]=1;continue}
    if(gap<32||distance(edge,outside)>gap*.56||distance(outside,near)>gap*.36)continue;
    if(distance(outside,beyond)<gap*.56||src[inside+1]<src[outside+1]-35)continue;
    for(let j=1;j<limit;j++){
     const i=at(j);if(i<0)break;
-    if(distance(i,outside)<gap*.65)continue;
+    if(distance(i,outside)<gap*.65){
+     if(!colored(i))continue;
+     mark[k]=j+1;inset[k]=j;break;
+    }
     inset[k]=j+1;break;
    }
   }
@@ -224,6 +230,10 @@ function verifySeams(src,w,h,frame,bounds){
   const step=.24*(horizontal?width:height)/end;
   for(let k=1;k<=end;k++)extra[k]=Math.max(extra[k],extra[k-1]-step);
   for(let k=end-1;k>=0;k--)extra[k]=Math.max(extra[k],extra[k+1]-step);
+  // Smoothing a neighboring desk patch must not extend across an ink stop.
+  for(let k=0;k<=end;k++)if(mark[k])extra[k]=Math.min(mark[k]-1,extra[k]);
+  for(let k=1;k<=end;k++)extra[k]=Math.min(extra[k],extra[k-1]+step);
+  for(let k=end-1;k>=0;k--)extra[k]=Math.min(extra[k],extra[k+1]+step);
   return line.map((value,k)=>value+sign*extra[k]/depth);
  });
 }
@@ -288,9 +298,8 @@ function tableLines(gray,w,h,vertical){
  if(guides.length<3||guides[guides.length-1].center-guides[0].center<.18)return null;
  return {guides,n};
 }
-function tableField(gray,w,h){
- const horizontal=tableLines(gray,w,h,false);if(!horizontal)return null;
- const vertical=tableLines(gray,w,h,true);if(!vertical)return null;
+function tableField([horizontal,vertical],w,h){
+ if(!horizontal||!vertical)return null;
  const rows=horizontal.guides,cols=vertical.guides;
  let crosses=0;
  for(const row of rows)for(const col of cols){
@@ -401,19 +410,58 @@ function textGuides(gray,w,h){
   const coherent=values.slice(1).reduce((s,v,i)=>s+Math.abs(v+values[i]),0)/(values.length-1);
   const score=-2.16677-1.51537*deviation(values)+.17455*(Math.max(...values)-Math.min(...values))
    -1.62815*deviation(derivative)-.83179*deviation(second)+3.88429*coherent;
-  if(score<.8)continue;
+  if(score<.8&&hi-lo<strips*.24)continue;
   const coeff=[.15966,.34920,.27106,.16832,.05352];
   const points=path.map((p,i)=>{
    let dy=values[i]*coeff[0];
    for(let j=1;j<coeff.length;j++)dy+=.5*coeff[j]*(values[Math.max(0,i-j)]+values[Math.min(values.length-1,i+j)]);
    return {x:(p.x+.5)*step,dy};
   });
-  guides.push({center,height,points});
+  guides.push({center,height,points,span:(hi-lo)*step,score});
  }
  return guides;
 }
-function alignText(gray,w,h,mesh){
- const N=mesh?.N??97,dx=mesh?.dx??new Float32Array(N*N),dy=mesh?.dy??new Float32Array(N*N);
+// A tilted baseline is not a bend. Compare only the residuals over the same span.
+function detrend(points,tilt=0){
+ let x=0,y=0,xx=0,xy=0;
+ for(const p of points){x+=p.x;y+=p.dy;xx+=p.x*p.x;xy+=p.x*p.dy}
+ const n=points.length,slope=(xy-x*y/n)/Math.max(1,xx-x*x/n);
+ let sum=0;
+ for(const p of points){p.bend=p.dy-y/n-slope*(p.x-x/n);sum+=p.bend*p.bend}
+ return Math.sqrt((sum+tilt*slope*slope*(xx-x*x/n))/n);
+}
+function relatedLines(a,b,local){
+ const gap=Math.abs(a.center-b.center),height=Math.max(a.height,b.height);
+ if(gap<height*.7||gap>height*9)return false;
+ const p=a.points,q=b.points;
+ const lo=Math.max(p[0].x,q[0].x),hi=Math.min(p[p.length-1].x,q[q.length-1].x);
+ if(hi-lo<Math.max(height*4,.52*Math.min(a.span,b.span)))return false;
+ // A broken line and a long line have different centers and slopes. Refit on
+ // their shared interval before comparing the direction of their curvature.
+ const left=[],right=[];
+ for(let i=0,j=0;i<p.length&&j<q.length;){
+  if(p[i].x<q[j].x)i++;
+  else if(p[i].x>q[j].x)j++;
+  else{
+   left.push({x:p[i].x,dy:p[i].dy});right.push({x:q[j].x,dy:q[j].dy});
+   i++;j++;
+  }
+ }
+ const n=left.length;if(n<7)return false;
+ const x=detrend(left),y=detrend(right);
+ let cross=0,raw=0,sx=0,sy=0;
+ for(let j=0;j<n;j++){
+  const a=left[j],b=right[j];
+  cross+=a.bend*b.bend;raw+=a.dy*b.dy;sx+=a.dy;sy+=b.dy;
+ }
+ if(!local&&Math.min(x,y)>.4)return cross>n*.62*x*y&&Math.min(x,y)>.24*Math.max(x,y);
+ // A short common span can sample just one flank of a larger, verified curve.
+ if(!local&&Math.min(a.score,b.score)<10)return false;
+ const dx=detrend(left,1),dy=detrend(right,1);
+ return raw-sx*sy/n>n*.78*dx*dy&&Math.min(dx,dy)>.25*Math.max(dx,dy);
+}
+function alignText(gray,w,h,mesh,original,axes){
+ const N=mesh?.N??97,dx=mesh?mesh.dx.slice():new Float32Array(N*N),dy=mesh?mesh.dy.slice():new Float32Array(N*N);
  const image=mesh?new Uint8Array(w*h):gray;
  if(mesh){
   for(let y=0,p=0;y<h;y++)for(let x=0;x<w;x++,p++){
@@ -428,21 +476,33 @@ function alignText(gray,w,h,mesh){
  const sideways=edits.turns%2===1;
  let upright=image;
  if(sideways){
-  upright=new Uint8Array(w*h);
-  for(let y=0;y<h;y++)for(let x=0;x<w;x++)upright[x*h+y]=image[y*w+x];
+  if(mesh){
+   upright=new Uint8Array(w*h);
+   for(let y=0;y<h;y++)for(let x=0;x<w;x++)upright[x*h+y]=image[y*w+x];
+  }
   [w,h]=[h,w];
  }
- const guides=textGuides(upright,w,h);
+ const guides=(mesh?textGuides(upright,w,h):original).filter(l=>{
+  if(l.score<.8||l.span<Math.max(w*.10,l.height*5))return false;
+  // In a narrow column the observable part of a curve may be nearly linear.
+  l.local=l.span<w*.2;
+  return l.local?l.score>=3&&detrend(l.points,1)>.95:detrend(l.points)>Math.max(.58,l.height*.036);
+ });
  if(guides.length<2)return mesh;
  const sum=new Float32Array(N*N),weight=new Float32Array(N*N);
  let used=0;
- for(const {points,center,height} of guides){
-  const lo=points[0].x,hi=points[points.length-1].x;
-  const amp=Math.max(...points.map(p=>Math.abs(p.dy)));
-  if(amp<1.2)continue;
-  // Require a coherent run of neighboring baselines, not a signature or a single glyph.
-  const near=guides.some(g=>Math.abs(g.center-center)<height*9&&Math.abs(g.center-center)>height*.7&&Math.min(hi,g.points[g.points.length-1].x)-Math.max(lo,g.points[0].x)>(hi-lo)*.45);
-  if(!near||hi-lo<height*5)continue;
+ for(const line of guides){
+  const {points,center,height}=line,lo=points[0].x,hi=points[points.length-1].x;
+  // Short fragments of a broken line should follow the surrounding full lines.
+  if(line.local&&guides.some(g=>!g.local&&Math.abs(g.center-center)<height*7&&
+    Math.min(hi,g.points[g.points.length-1].x)-Math.max(lo,g.points[0].x)>line.span*.55))continue;
+  const required=line.local?2:1;
+  let support=0;
+  for(const other of guides){
+   if(other.local===line.local&&relatedLines(line,other,line.local))support++;
+   if(support>=required)break;
+  }
+  if(support<required)continue;
   used++;
   for(let x=1,pos=0;x<N-1;x++){
    const X=x*(w-1)/(N-1),margin=Math.max(0,lo-X,X-hi);
@@ -451,15 +511,25 @@ function alignText(gray,w,h,mesh){
    const p=points[pos],q=points[pos+1],shift=p.dy+(q.dy-p.dy)*clamp((X-p.x)/(q.x-p.x),1);
    for(let y=1;y<N-1;y++){
     const Y=y*(h-1)/(N-1),dist=Math.abs(Y-center)/height;
-    if(dist>5)continue;
-    const k=y*N+x,t=Math.min(1,(hi-lo)/(w*.36))/(1+dist*dist);
-    sum[k]+=t*shift*clamp(1-Math.max(0,margin/height-1.6)/1.9,1);weight[k]+=t;
+    if(dist>8)continue;
+    const k=y*N+x,t=(line.local?1:Math.min(1,((hi-lo)/(w*.63))**2))/(1+dist*dist*.5);
+    const support=clamp(1-Math.max(0,margin/height-1.6)/1.9,1);
+    sum[k]+=t*shift*support;weight[k]+=t*support;
    }
   }
  }
  if(used<2)return mesh;
  const delta=new Float32Array(N*N);
- for(let i=0;i<sum.length;i++)delta[i]=sum[i]/Math.max(.13,weight[i])/(h-1);
+ for(let i=0;i<sum.length;i++)delta[i]=sum[i]/Math.max(.085,weight[i])/(h-1);
+ // Text below a ruled section must not pull the last ruled line down with it.
+ const rules=axes[+sideways];
+ if(rules)for(const l of rules.guides){
+  const mid=l.center*(N-1);
+  for(let y=Math.max(1,Math.floor(mid)-2);y<=Math.min(N-2,Math.ceil(mid)+2);y++)for(let x=1;x<N-1;x++){
+   const u=x*(rules.n-1)/(N-1);
+   if(u>=l.start-1&&u<=l.end+1)delta[y*N+x]*=clamp((Math.abs(mid-y)-1)/2,1);
+  }
+ }
  // Bound shear between nearby characters and lock the page perimeter.
  for(const stride of [N,1])for(let q=0;q<N;q++){
   const start=stride===1?q*N:q,end=start+(N-1)*stride;
@@ -473,36 +543,11 @@ function alignText(gray,w,h,mesh){
  }
  return {N,dx,dy};
 }
-// A nick or fold along the rim does not imply the same bend across every printed line.
-// Keep the full traced edge at the boundary, blending only its low-frequency trend inward.
-function pageTrend(bounds){
- return bounds.map(line=>{
-  if(!line)return null;
-  const n=line.length,r=Math.max(2,Math.round(n*.09)),prefix=new Float64Array(n+1);
-  let smooth=line;
-  for(let pass=0;pass<2;pass++){
-   for(let i=0;i<n;i++)prefix[i+1]=prefix[i]+smooth[i];
-   smooth=line.map((v,i)=>{
-    const a=Math.max(0,i-r),b=Math.min(n,i+r+1);
-    return (prefix[b]-prefix[a])/(b-a);
-   });
-  }
-  let amplitude=0;
-  for(let i=0;i<n;i++)amplitude=Math.max(amplitude,Math.abs(smooth[i]-line[i]));
-  return amplitude>.002?{smooth,reach:Math.max(.09,amplitude*9)}:null;
- });
-}
-function edgeOffset(line,trend,i,depth){
- if(!line)return 0;
- if(!trend)return line[i];
- const t=Math.min(1,depth/trend.reach);
- return line[i]+(trend.smooth[i]-line[i])*t*t*(3-2*t);
-}
 // A nearly planar grid provides stronger evidence about the printed surface than
 // the edge of a sheet. Fit continuous trends across entire rows, including merged cells.
-function flatGrid(gray,w,h){
+function flatGrid(axes,w,h){
  function axis(vertical){
-  const lines=tableLines(gray,w,h,vertical);
+  const lines=axes[+vertical];
   if(!lines)return null;
   const {guides,n}=lines,depth=vertical?w:h;
   const longest=Math.max(...guides.map(l=>l.end-l.start));
@@ -549,46 +594,114 @@ function flatGrid(gray,w,h){
   dx[k]=down(v,u);dy[k]=across(u,v);
   if(Math.abs(dx[k])>.032||Math.abs(dy[k])>.032)return null;
  }
- return {N,dx,dy,flat:true};
+ return {N,dx,dy};
+}
+// A curled paper corner can skew a whole paragraph. Prefer a single shear
+// over local bending when many long, straight lines share the same tilt.
+function textSkew(guides,w,h,sideways){
+ const slopes=[];
+ for(const {points,span,height} of guides){
+  if(span<w*.45||detrend(points)>Math.max(.9,height*.065))continue;
+  let xy=0,xx=0;
+  const mid=points.reduce((s,p)=>s+p.x,0)/points.length;
+  for(const p of points){xy+=(p.x-mid)*p.dy;xx+=(p.x-mid)**2}
+  slopes.push(xy/xx);
+ }
+ if(slopes.length<5)return null;
+ slopes.sort((a,b)=>a-b);
+ const slope=slopes[slopes.length>>1];
+ if(Math.abs(slope)<.004||Math.abs(slope)>.045||slopes.filter(v=>Math.abs(v-slope)<.006).length<slopes.length*.7)return null;
+ const N=97,dx=new Float32Array(N*N),dy=new Float32Array(N*N);
+ for(let j=0;j<N;j++)for(let i=0;i<N;i++){
+  const shift=slope*(i/(N-1)-.5)*w/h;
+  if(sideways)dx[i*N+j]=shift;else dy[j*N+i]=shift;
+ }
+ return {N,dx,dy};
+}
+// A uniform offset is a scale/translation, not a local warp.
+function uniformOffset(line,depth){
+ if(!line)return 0;
+ const sorted=line.slice().sort(),mid=sorted.length>>1;
+ return (sorted[Math.floor(mid*1.8)]-sorted[Math.floor(mid*.2)])*depth<=1.1?sorted[mid]:0;
 }
 function flatMargin(value,first,last,pos){
  const near=pos<.5?first:last,dist=Math.min(pos,1-pos);
- const t=Math.min(1,dist/Math.max(.035,Math.abs(near-value)*5));
+ const t=Math.min(1,dist/Math.max(.03,Math.abs(near-value)*2.8));
  return near+(value-near)*t*t*(3-2*t);
 }
-function tableMesh(src,w,h,mapping,bounds,trend,W,H){
+// Project the original guide samples through the proposed inverse map. Keeping the
+// same samples prevents a missed or split line from masquerading as an improvement.
+function guideError(points,vertical,mesh,w,h,tilt){
+ if(!mesh)return detrend(points,tilt);
+ const {N,dx,dy}=mesh,warped=[];
+ for(const p of points){
+  const x=(vertical?p.dy:p.x)/(w-1),y=(vertical?p.x:p.dy)/(h-1);
+  let u=x,v=y;
+  for(let pass=0;pass<3;pass++){
+   const a=clamp(u,1)*(N-1),b=clamp(v,1)*(N-1),i=Math.min(N-2,a|0),j=Math.min(N-2,b|0);
+   const k=j*N+i,fx=a-i,fy=b-j,wa=(1-fx)*(1-fy),wb=fx*(1-fy),wc=(1-fx)*fy,wd=fx*fy;
+   u=x-(dx[k]*wa+dx[k+1]*wb+dx[k+N]*wc+dx[k+N+1]*wd);
+   v=y-(dy[k]*wa+dy[k+1]*wb+dy[k+N]*wc+dy[k+N+1]*wd);
+  }
+  warped.push(vertical?{x:v*(h-1),dy:u*(w-1)}:{x:u*(w-1),dy:v*(h-1)});
+ }
+ return detrend(warped,tilt);
+}
+function keepMesh(mesh,previous,checks,w,h){
+ if(!mesh||mesh===previous)return previous;
+ let gain=0;
+ for(const line of checks){
+  const {points,vertical,grid}=line;
+  const tilt=grid?1:.22;
+  const before=guideError(points,vertical,previous,w,h,tilt),after=guideError(points,vertical,mesh,w,h,tilt);
+  if(!Number.isFinite(after)||after>before+Math.max(grid ? .4 : .8,before*.24))return previous;
+  gain+=(before-after)*(grid?2:1);
+ }
+ return gain>.12?mesh:previous;
+}
+function tableMesh(src,w,h,mapping,W,H){
  if(Math.min(W,H)<300)return null;
  const scale=Math.min(1,1100/Math.max(W,H)),cols=Math.round(W*scale),rows=Math.round(H*scale);
- const gray=new Uint8Array(cols*rows),plane=new Uint8Array(cols*rows),[top,right,bottom,left]=bounds;
+ const plane=new Uint8Array(cols*rows);
  const {a,b,d,e,g,t,x0,y0}=mapping;
+ const gray=q=>77*src[q]+150*src[q+1]+29*src[q+2];
+ // Nearest-neighbor sampling makes thin rules appear broken as corners move by fractions of a pixel.
  for(let j=0,k=0;j<rows;j++){
-  const v=j/(rows-1),y=Math.round(v*(H-1));
+  const v=j/(rows-1);
   for(let i=0;i<cols;i++,k++){
-   const u=i/(cols-1),x=Math.round(u*(W-1));
-   const den=1+g*u+t*v,px=Math.round((a*u+b*v+x0)/den),py=Math.round((d*u+e*v+y0)/den);
-   const q=4*(py*w+px);
-   plane[k]=(77*src[q]+150*src[q+1]+29*src[q+2])>>8;
-   const U=u+edgeOffset(left,trend[3],y,u)*(1-u)+edgeOffset(right,trend[1],y,1-u)*u,
-    V=v+edgeOffset(top,trend[0],x,v)*(1-v)+edgeOffset(bottom,trend[2],x,1-v)*v;
-   const z=1+g*U+t*V,X=Math.round((a*U+b*V+x0)/z),Y=Math.round((d*U+e*V+y0)/z);
-   const idx=4*(Y*w+X);
-   gray[k]=X<0||Y<0||X>=w||Y>=h?255:(77*src[idx]+150*src[idx+1]+29*src[idx+2])>>8;
+   const u=i/(cols-1),den=1+g*u+t*v,px=clamp((a*u+b*v+x0)/den,w-1),py=clamp((d*u+e*v+y0)/den,h-1);
+   const x=Math.min(w-2,px|0),y=Math.min(h-2,py|0),fx=px-x,fy=py-y,q=4*(y*w+x),r=q+4*w;
+   plane[k]=((gray(q)*(1-fx)+gray(q+4)*fx)*(1-fy)+(gray(r)*(1-fx)+gray(r+4)*fx)*fy)>>8;
   }
  }
- const flat=flatGrid(plane,cols,rows);
- if(flat){
-  // Retain local correction only with independent evidence from several long text lines.
-  const sideways=edits.turns%2===1;
-  const upright=sideways?new Uint8Array(plane.length):plane;
-  if(sideways)for(let y=0;y<rows;y++)for(let x=0;x<cols;x++)upright[x*rows+y]=plane[y*cols+x];
-  const width=sideways?rows:cols;
-  const curved=textGuides(upright,width,sideways?cols:rows).filter(({points,height})=>{
-   if(points[points.length-1].x-points[0].x<width*.3)return false;
-   return Math.max(...points.map(p=>Math.abs(p.dy)))>Math.max(3,height*.28);
-  });
-  if(curved.length<3)return flat;
+ const lines=[tableLines(plane,cols,rows,false),tableLines(plane,cols,rows,true)],checks=[];
+ for(const vertical of [false,true]){
+  const set=lines[+vertical];if(!set)continue;
+  const span=vertical?rows:cols,depth=vertical?cols:rows;
+  for(const l of set.guides){
+   const points=[];
+   for(let i=l.start;i<=l.end;i++)points.push({x:i*(span-1)/(set.n-1),dy:(l.center+l.smooth[i])*(depth-1)});
+   checks.push({vertical,points,grid:true});
+  }
  }
- return alignText(gray,cols,rows,tableField(gray,cols,rows));
+ const sideways=edits.turns%2===1;
+ const upright=sideways?new Uint8Array(plane.length):plane;
+ if(sideways)for(let y=0;y<rows;y++)for(let x=0;x<cols;x++)upright[x*rows+y]=plane[y*cols+x];
+ const guides=textGuides(upright,sideways?rows:cols,sideways?cols:rows);
+ for(const l of guides)checks.push({vertical:sideways,points:l.points.map(p=>({x:p.x,dy:p.dy+l.center}))});
+ const grid=flatGrid(lines,cols,rows)??tableField(lines,cols,rows)??
+  (edits.crop==='auto'?textSkew(guides,sideways?rows:cols,sideways?cols:rows,sideways):null);
+ const stable=keepMesh(grid,null,checks,cols,rows);
+ const combined=alignText(plane,cols,rows,stable,guides,lines);
+ if(combined===stable)return stable;
+ if(keepMesh(combined,stable,checks,cols,rows)===combined)return combined;
+ // A weak or conflicting line can rule out a full correction. Test a smaller step
+ // against the same controls before falling back to the last accepted geometry.
+ for(const field of ['dx','dy']){
+  const values=combined[field];
+  for(let i=0;i<values.length;i++)values[i]=.5*(values[i]+(stable?.[field][i]??0));
+ }
+ return keepMesh(combined,stable,checks,cols,rows);
 }
 // Rasterize manual edits separately from the pixels used for fitting. Project only
 // a one-bit coverage mask, never a full-size map of source coordinates.
@@ -634,30 +747,29 @@ function geometry(limit,overlay={}){
   bounds=verifySeams(src,w,h,mapping,registerEdges(edges));
  }
  const [top,right,bottom,left]=bounds;
- const trend=pageTrend(bounds);
- const mesh=edits.crop==='auto'||fullSheet?tableMesh(src,w,h,mapping,bounds,trend,W,H):null;
+ const mesh=edits.crop==='auto'||fullSheet?tableMesh(src,w,h,mapping,W,H):null;
+ const x0Shift=uniformOffset(left,W),x1Shift=uniformOffset(right,W);
+ const y0Shift=uniformOffset(top,H),y1Shift=uniformOffset(bottom,H);
  const size=mesh?mesh.N:0,cover=strokeSampler(w,h,W,H,overlay);
  for(let y=0,i=0;y<H;y++){
   const v=y*dv;
   const row=v*(size-1),j=Math.min(size-2,row|0),blend=row-j;
   for(let x=0;x<W;x++,i+=4){
    const u=x*du;
-   let U=u,V=v;
-   if(!mesh?.flat){
-    U+=edgeOffset(left,trend[3],y,u)*(1-u)+edgeOffset(right,trend[1],y,1-u)*u;
-    V+=edgeOffset(top,trend[0],x,v)*(1-v)+edgeOffset(bottom,trend[2],x,1-v)*v;
-   }
+   let U=0,V=0;
    if(mesh){
     const col=u*(size-1),m=Math.min(size-2,col|0),fx=col-m,k=j*size+m;
     const wa=(1-fx)*(1-blend),wb=fx*(1-blend),wc=(1-fx)*blend,wd=fx*blend;
     const {dx,dy}=mesh;
-    const X=dx[k]*wa+dx[k+1]*wb+dx[k+size]*wc+dx[k+size+1]*wd;
-    const Y=dy[k]*wa+dy[k+1]*wb+dy[k+size]*wc+dy[k+size+1]*wd;
-    if(mesh.flat){
-     U=u+flatMargin(X,left?.[y]??0,right?.[y]??0,u);
-     V=v+flatMargin(Y,top?.[x]??0,bottom?.[x]??0,v);
-    }else{U+=X;V+=Y}
+    U=dx[k]*wa+dx[k+1]*wb+dx[k+size]*wc+dx[k+size+1]*wd;
+    V=dy[k]*wa+dy[k+1]*wb+dy[k+size]*wc+dy[k+size+1]*wd;
    }
+   // Paper contours describe the rim, not the shape of the printed content.
+   if(bounds.length){
+    U=flatMargin(U+x0Shift*(1-u)+x1Shift*u,left?.[y]??0,right?.[y]??0,u);
+    V=flatMargin(V+y0Shift*(1-v)+y1Shift*v,top?.[x]??0,bottom?.[x]??0,v);
+   }
+   U+=u;V+=v;
    const inv=1/(g*U+t*V+1),X=(a*U+b*V+x0)*inv,Y=(d*U+e*V+y0)*inv;
    if(X<-.5||Y<-.5||X>w-.5||Y>h-.5||cover&&cover(i>>2,X,Y)){dst[i]=dst[i+1]=dst[i+2]=dst[i+3]=255;continue}
    const l=X|0,m=Y|0,fx=Math.max(0,X-l),fy=Math.max(0,Y-m),A=4*(m*w+l),B=A+(l<w-1?4:0),C=A+(m<h-1?4*w:0),D=C+B-A;
