@@ -355,19 +355,27 @@ function columnBreaks(gray,ink,w,h,step){
   if(!rule&&count[x]>h*.026)continue;
   const start=x;
   while(x+1<w*.89&&(rule?ruling[x+1]>minRule:count[x+1]<=h*.026&&ruling[x+1]<=minRule))x++;
-  if(!rule&&(x-start<Math.max(3*step,w*.039)||ruling[x+1]>minRule))continue;
+  const narrow=!rule&&x-start<Math.max(3*step,w*.039);
+  if(!rule&&(x-start<Math.max(2*step,w*.024)||ruling[x+1]>minRule))continue;
   const cut=Math.round((start+x)/2);
   if(start<near||x+near>=w||cut-(cuts[cuts.length-1]??0)<w*.12)continue;
   const reach=rule?Math.min(start,w-1-x,Math.round(w*.16)):near;
-  let bands=0;
+  let bands=0,clear=0;
   for(let j=0;j<12;j++){
    let left=0,right=0;
    for(let y=Math.floor(j*h/12);y<(j+1)*h/12;y+=2)for(let k=step;k<=reach;k+=2){
     left+=ink[y*w+start-k];right+=ink[y*w+x+k];
    }
-   if(Math.min(left,right)>h*near*.00045)bands++;
+   if(Math.min(left,right)<=h*near*.00045)continue;
+   bands++;
+   if(narrow){
+    let marks=0;
+    for(let y=Math.floor(j*h/12);y<(j+1)*h/12;y++)for(let k=start+2;k<x-1;k++)marks+=ink[y*w+k];
+    if(marks<3)clear++;
+   }
   }
-  if(bands>=5)cuts.push(cut);
+  // A narrow gutter needs repeated blank space between populated text bands.
+  if(narrow?clear>=7&&clear>=bands*.8:bands>=5)cuts.push(cut);
  }
  return cuts;
 }
@@ -567,6 +575,45 @@ function relatedLines(a,b,local){
  const dx=detrend(left,1),dy=detrend(right,1);
  return raw-sx*sy/n>n*.78*dx*dy&&Math.min(dx,dy)>.25*Math.max(dx,dy);
 }
+// Learned on synthetic columns. Compare overlapping baselines after removing
+// the offset between rows, so indentation cannot change the line spacing.
+function refineColumnLine(line,lines){
+ const {points,center,height,low,span}=line;
+ const n=points.length,neighbors=[];
+ for(const row of lines){
+  if(row.low!==low||row===line||!row.tracked)continue;
+  const dist=Math.abs(row.center-center)/height;
+  if(dist<.8||dist>9||Math.abs(row.height-height)>height*.4)continue;
+  const p=row.points,overlap=Math.min(p[p.length-1].x,points[n-1].x)-Math.max(p[0].x,points[0].x);
+  if(overlap<.76*span)continue;
+  let shift=0,count=0,j=0;
+  for(const a of points){
+   while(j<p.length&&p[j].x<a.x)j++;
+   if(j===p.length)break;
+   if(p[j].x===a.x){shift+=a.dy-p[j].dy;count++}
+  }
+  if(count>n*.64)neighbors.push({p,shift:shift/count,weight:1/(1+dist*dist*.16),j:0});
+ }
+ const refined=points.map(({x,dy},i)=>{
+  let sum=0,weight=0;
+  for(const m of neighbors){
+   while(m.j<m.p.length&&m.p[m.j].x<x)m.j++;
+   const q=m.p[m.j];
+   if(!q||q.x!==x)continue;
+   sum+=m.weight*(q.dy+m.shift-dy);weight+=m.weight;
+  }
+  const delta=sum/Math.max(.7,weight);
+  const left=points[Math.max(0,i-3)],right=points[Math.min(n-1,i+3)];
+  const curve=left.dy+(right.dy-left.dy)*(x-left.x)/(right.x-left.x)-dy;
+  const end=Math.max(0,1-Math.min(i,n-1-i)/4);
+  const narrow=Math.min(1,140/span);
+  const value=dy*(1.03018-.00143*end+.02462*narrow)+delta*(.30240+.26813*end)+curve*(.49312-.29446*narrow);
+  return {x,dy:value};
+ });
+ const offset=refined.reduce((sum,p)=>sum+p.dy,0)/n;
+ for(const p of refined)p.dy-=offset;
+ return refined;
+}
 function alignText(gray,w,h,mesh,original,axes){
  const N=mesh?.N??97,dx=mesh?mesh.dx.slice():new Float32Array(N*N),dy=mesh?mesh.dy.slice():new Float32Array(N*N);
  const image=mesh?new Uint8Array(w*h):gray;
@@ -606,7 +653,7 @@ function alignText(gray,w,h,mesh,original,axes){
  const sum=new Float32Array(N*N),weight=new Float32Array(N*N);
  const supported=new Set();
  for(const line of guides){
-  const {points,center,height,low=0,high=w}=line,lo=points[0].x,hi=points[points.length-1].x;
+  const {center,height,low=0,high=w}=line,lo=line.points[0].x,hi=lo+line.span;
   // Short fragments of a broken line should follow the surrounding full lines.
   if(line.local&&guides.some(g=>!g.local&&Math.abs(g.center-center)<height*7&&
     Math.min(hi,g.points[g.points.length-1].x)-Math.max(lo,g.points[0].x)>line.span*.55))continue;
@@ -619,6 +666,16 @@ function alignText(gray,w,h,mesh,original,axes){
   if(support<required)continue;
   supported.add(line);
   const width=high-low;
+  const points=line.tracked&&width<w?refineColumnLine(line,lines):line.points;
+  // If the column gutter is too narrow to absorb the shift at a line end,
+  // translate the row as a whole instead of pulling just its first character.
+  let offset=0;
+  if(width<w&&line.tracked){
+   const first=points[0].dy,last=points[points.length-1].dy;
+   const head=Math.max(0,lo-low)*.085,tail=Math.max(0,high-hi)*.085;
+   const min=Math.max(-head-first,-tail-last),max=Math.min(head-first,tail-last);
+   offset=Math.max(-height*.26,Math.min(height*.26,min>max?(min+max)*.5:Math.min(max,Math.max(min,0))));
+  }
   // Grid interpolation attenuates bends spanning only a few cells.
   const gain=line.tracked?1+.15*clamp((.30-width/w)*12,1):1;
   const confidence=line.local?1:Math.min(1,((hi-lo)/(width*.63))**2);
@@ -632,7 +689,7 @@ function alignText(gray,w,h,mesh,original,axes){
     if(dist>8)continue;
     const k=y*N+x,t=confidence/(1+dist*dist*.5);
     const support=clamp(1-Math.max(0,margin/height-1.6)/1.9,1);
-    sum[k]+=t*shift*support*gain;weight[k]+=t*support;
+    sum[k]+=t*(shift+offset)*support*gain;weight[k]+=t*support;
    }
   }
  }
