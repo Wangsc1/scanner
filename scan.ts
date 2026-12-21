@@ -1,4 +1,4 @@
-import type { Edits } from './editor'
+import { modified, renderImages, type Edits } from './editor'
 import { imagePDF, writeImagePDF } from './pdf'
 
 let nextID = 0
@@ -22,6 +22,8 @@ export type Page = {
   id: string
   original: Data
   edits?: Edits
+  // While only turning, keep the exact JPEG and the edits that produced it.
+  rotationBase?: Edits
   working: Data
   result: Data
   comparison?: Data
@@ -64,8 +66,31 @@ export function picture(page: Page, comparing = false, visible = false) {
   return image
 }
 
+export function displayTurns(page: Page, comparing = false) {
+  if (!page.rotationBase || !page.edits || (comparing && page.edits.mode === 'color')) return 0
+  return (page.edits.turns - page.rotationBase.turns + 4) % 4
+}
+
+export function rotatePage(page: Page): Page {
+  const base = page.rotationBase ?? page.edits ?? modified(undefined, 'color')
+  const nextTurn = modified(page.edits, 'rotate')
+  const edits = nextTurn.turns === base.turns ? base : nextTurn
+  const rotationBase = edits === base ? undefined : base
+  const compareOriginal = edits.mode === 'color' && !edits.strokes?.length
+  const comparison = compareOriginal ? (edits.turns || edits.crop === 'auto' || edits.crop === 'manual' ? page.original : undefined) : page.comparison
+  const next = { ...page, edits, rotationBase, comparison }
+  if (page.status === 'edited') return { ...next, staleText: true }
+  return { ...next, text: '', status: 'pending' }
+}
+
 export async function recognize(page: Page): Promise<Page> {
-  const result = await Vision.recognizeText(picture(page), {
+  let image = picture(page)
+  const turns = displayTurns(page)
+  if (turns) {
+    const rotated = (image as UIImage & { rotated?: (degrees: number) => UIImage | null }).rotated?.(turns * 90)
+    image = rotated ?? decode((await renderImages(page.original, page.edits!))[0])
+  }
+  const result = await Vision.recognizeText(image, {
     recognitionLevel: 'accurate', recognitionLanguages: ['zh-Hans', 'en'],
     usesLanguageCorrection: true, minimumTextHeight: 0.008
   })
@@ -101,7 +126,7 @@ export function applyEdit(page: Page, jpeg: Data, edits?: Edits, before?: Data):
   const geometryChanged = edits && (edits.turns !== 0 || edits.points.some(([x, y], i) =>
     Math.abs(x - (i === 1 || i === 2 ? 1 : 0)) > 1e-6 || Math.abs(y - (i >= 2 ? 1 : 0)) > 1e-6))
   const comparison = before ?? (geometryChanged && !edits?.strokes?.length ? page.original : undefined)
-  const next = { ...page, edits, result: jpeg, comparison }
+  const next = { ...page, edits, rotationBase: undefined, result: jpeg, comparison }
   if (page.status === 'edited') return { ...next, staleText: page.staleText || page.result !== jpeg }
   return { ...next, text: '', status: 'pending' }
 }
@@ -131,7 +156,7 @@ export async function copyText(pages: Page[], firstPage = 1) {
 }
 
 export async function makePDF(pages: Page[]) {
-  const data = await imagePDF(pages.length, async i => pages[i].result)
+  const data = await imagePDF(pages.length, async i => pages[i].result, i => displayTurns(pages[i]))
   if (PDFDocument.fromData(data)?.pageCount !== pages.length) throw new Error('PDF 页数检查失败，未导出。')
   return data
 }
@@ -155,7 +180,7 @@ export async function exportPDF(pages: Page[], mode: 'save' | 'share') {
         if (first) await FileManager.writeAsData(path, chunk)
         else await FileManager.appendData(path, chunk)
         first = false
-      })
+      }, i => displayTurns(pages[i]))
       if ((await FileManager.stat(path)).size !== expected) throw new Error('分享文件不完整，未导出。')
     } else {
       await FileManager.writeAsData(path, await makePDF(pages))

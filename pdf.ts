@@ -53,9 +53,18 @@ function placement(width: number, height: number, orientation: number) {
 }
 
 type ImageSource = (index: number) => Promise<Data>
+type PageTurns = (index: number) => number
+
+// Compose a clockwise display turn with the JPEG orientation, including mirrored EXIF.
+function turnedOrientation(orientation: number, turns: number) {
+  const clockwise = [0, 6, 7, 8, 5, 2, 3, 4, 1]
+  let value = orientation >= 1 && orientation <= 8 ? orientation : 1
+  for (let i = 0; i < turns; i++) value = clockwise[value]
+  return value
+}
 
 // Keep only the cross-reference table and the current JPEG's metadata in JS.
-export async function writeImagePDF(count: number, getImage: ImageSource, write: (chunk: Data) => Promise<void>) {
+export async function writeImagePDF(count: number, getImage: ImageSource, write: (chunk: Data) => Promise<void>, turns?: PageTurns) {
   if (!count) throw new Error('请先添加照片。')
   const offsets = [0]
   let size = 0, pending = ''
@@ -85,7 +94,7 @@ export async function writeImagePDF(count: number, getImage: ImageSource, write:
     const info = bytes && jpegInfo(bytes)
     if (!info || !bytes) throw new Error(`第 ${i + 1} 页图像不完整，未导出。`)
     const id = 3 + 3 * i
-    const { pageWidth, pageHeight, matrix } = placement(info.width, info.height, info.orientation)
+    const { pageWidth, pageHeight, matrix } = placement(info.width, info.height, turnedOrientation(info.orientation, turns?.(i) ?? 0))
     object(id, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidth} ${pageHeight}] /Resources << /XObject << /Photo ${id + 1} 0 R >> >> /Contents ${id + 2} 0 R >>\nendobj`)
     object(id + 1, `<< /Type /XObject /Subtype /Image /Width ${info.width} /Height ${info.height} /ColorSpace /${info.space} /BitsPerComponent 8 /Filter /DCTDecode /Length ${bytes.length} >>\nstream`)
     await flush()
@@ -103,12 +112,12 @@ export async function writeImagePDF(count: number, getImage: ImageSource, write:
   return size
 }
 
-export async function imagePDF(count: number, getImage: ImageSource): Promise<Data> {
+export async function imagePDF(count: number, getImage: ImageSource, turns?: PageTurns): Promise<Data> {
   let output: Data | undefined
   await writeImagePDF(count, getImage, async chunk => {
     if (output) output.append(chunk)
     else output = chunk
-  })
+  }, turns)
   if (!output) throw new Error('无法生成 PDF。')
   return output
 }

@@ -3,7 +3,7 @@ import {
   LazyVGrid, LazyHStack, Rectangle, ReorderableForEach, RoundedRectangle, ScrollView, Slider, Spacer, SVG, Text, TextField,
   VStack, WebView, ZStack, modifiers, useEffect, useObservable, useRef, useState
 } from 'scripting'
-import { applyEdit, clearDisplayCache, copyText, exportPDF, pageBytes, picture, preparePage, prepareShot, recognize, sessionBudget } from './scan'
+import { applyEdit, clearDisplayCache, copyText, displayTurns, exportPDF, pageBytes, picture, preparePage, prepareShot, recognize, rotatePage, sessionBudget } from './scan'
 import { cameraLooks, captureDocuments, defaultScanMode, disposeCamera, type MountFinder, type ReviewBar } from './camera'
 import { detectStill } from './detect'
 import { closeRenderer, editorHTML, filterTitles, modes, modified, renderImages } from './editor'
@@ -151,11 +151,16 @@ function validImage(image: UIImage | null | undefined): image is UIImage {
   return !!image && Number.isFinite(image.width) && image.width > 0 && Number.isFinite(image.height) && image.height > 0
 }
 
-function fitImage(image: UIImage, size: Size) {
+function orientedSize(size: Size, turns: number) {
+  return turns % 2 ? { width: size.height, height: size.width } : size
+}
+
+function fitImage(image: UIImage, size: Size, turns: number) {
   const { width, height } = size
   if (!validImage(image)) return { width, height }
-  const scale = Math.min(width / image.width, height / image.height)
-  return { width: Math.max(1, image.width * scale), height: Math.max(1, image.height * scale) }
+  const dimensions = orientedSize(image, turns)
+  const scale = Math.min(width / dimensions.width, height / dimensions.height)
+  return { width: Math.max(1, dimensions.width * scale), height: Math.max(1, dimensions.height * scale) }
 }
 
 function useMainImage(page: Page | undefined, comparing: boolean) {
@@ -167,7 +172,7 @@ function useMainImage(page: Page | undefined, comparing: boolean) {
 
   function limited(size: Size, scale: number, offset: { x: number, y: number }) {
     if (!image || scale <= 1) return { x: 0, y: 0 }
-    const fitted = fitImage(image, size)
+    const fitted = fitImage(image, size, page ? displayTurns(page, comparing) : 0)
     const bound = (v: number, delta: number) => Math.sign(v) * Math.min(Math.abs(v), Math.max(0, delta / 2))
     return {
       x: bound(offset.x, fitted.width * scale - size.width),
@@ -257,32 +262,35 @@ function FilterStrength({ page, choose, busy }: { page: Page, choose: ChooseFilt
 function FilterStrip({ page, choose }: { page: Page, choose: ChooseFilter }) {
   const [images, setImages] = useState<(UIImage | null)[]>([])
   const selected = page.edits?.mode ?? 'color'
-  const strength = page.edits?.strength ?? 0.65
+  const base = page.rotationBase ?? page.edits
+  const turns = displayTurns(page)
+  const strength = base?.strength ?? 0.65
   useEffect(() => {
     let cancelled = false
     const timer = setTimeout(async () => {
       try {
         const source = UIImage.fromData(page.working)?.preparingThumbnail({ width: 320, height: 320 })?.toJPEGData(0.9)
         if (!source) return
-        const result = await renderImages(source, page.edits ?? modified(undefined, 'color'), 'samples')
+        const result = await renderImages(source, base ?? modified(undefined, 'color'), 'samples')
         if (!cancelled) {
           setImages(result.map(data => UIImage.fromData(data)))
-          if (!page.edits?.crop) void detectStill(page.original).catch(() => null)
+          if (!base?.crop) void detectStill(page.original).catch(() => null)
         }
       } catch {
         if (!cancelled) setImages([])
       }
     }, 140)
     return () => { cancelled = true; clearTimeout(timer) }
-  }, [page.id, page.edits?.turns, page.edits?.points, page.edits?.strokes, strength])
+  }, [page.id, base?.turns, base?.points, base?.strokes, strength])
 
   return <ScrollView axes="horizontal" scrollIndicator="hidden" frame={{ height: 62 }}>
     <HStack spacing={8}>
       {modes.map((mode, i) => <Button key={mode} buttonStyle="plain" action={() => choose(mode)}>
         <VStack spacing={3} padding={{ vertical: 4 }} frame={{ width: 62, height: 58 }} contentShape={{ type: 'rect' }}
           background={filterBackground(selected === mode)}>
-          {images[i] ? <Image image={images[i]!} resizable scaleToFit frame={{ width: 54, height: 35 }} />
-            : <Image systemName="photo" foregroundStyle={selected === mode ? accent : secondary} frame={{ height: 35 }} />}
+          {images[i] ? <ZStack frame={{ width: 54, height: 35 }}>
+            <Image image={images[i]!} resizable scaleToFit frame={orientedSize({ width: 54, height: 35 }, turns)} rotationEffect={turns * 90} />
+          </ZStack> : <Image systemName="photo" foregroundStyle={selected === mode ? accent : secondary} frame={{ height: 35 }} />}
           <Text font={11} lineLimit={1} fontWeight={selected === mode ? 'bold' : 'medium'} foregroundStyle={selected === mode ? accent : secondary}>{filterTitles[mode]}</Text>
         </VStack>
       </Button>)}
@@ -645,6 +653,17 @@ function Scanner() {
     return applyEdit(item, jpeg, edits, before)
   }
 
+  const filtering = useRef<{ id: string, turns: number } | null>(null)
+  function rotate() {
+    if (lock.current && filtering.current?.id !== page.id) return
+    // Repeated taps may arrive before the previous view update is displayed.
+    const item = store.value.find(p => p.id === page.id)
+    if (!item) return
+    endComparison()
+    if (filtering.current) filtering.current.turns = (filtering.current.turns + 1) % 4
+    update(rotatePage(item))
+  }
+
   async function apply(edits?: Edits) {
     endComparison()
     const next = await processed(page, edits)
@@ -659,15 +678,22 @@ function Scanner() {
     endComparison()
     if (batch ? pages.every(same) : same(page)) return true
     await run(async () => {
-      const settings = (p: Page) => ({ ...modified(p.edits, mode), strength })
-      if (!batch) return apply(settings(page))
-      const next = pages.slice()
-      for (let i = 0; i < count; i++) {
-        if (same(pages[i])) continue
-        next[i] = await processed(pages[i], settings(pages[i]))
-        checkBudget(next, pages)
+      const job = { id: page.id, turns: 0 }
+      filtering.current = job
+      try {
+        const next = pages.slice()
+        for (let i = 0; i < count; i++) {
+          if ((!batch && i !== index) || same(pages[i])) continue
+          const edits = { ...modified(pages[i].edits, mode), strength }
+          next[i] = await processed(pages[i], edits)
+          checkBudget(next, batch ? pages : [])
+        }
+        // A rotation can finish while the filter is still processing the old orientation.
+        for (let i = 0; i < job.turns; i++) next[index] = rotatePage(next[index])
+        setPages(next)
+      } finally {
+        filtering.current = null
       }
-      setPages(next)
     })
     return batch ? store.value.every(same) : store.value.some(p => p.id === page.id && same(p))
   }
@@ -771,12 +797,14 @@ function Scanner() {
                     width: Number.isFinite(size.width) && size.width > 0 ? size.width : Math.max(1, Device.screen.width - 18),
                     height: Number.isFinite(size.height) && size.height > 0 ? size.height : previewHeight
                   }
-                  const frame = fitImage(image, bounds)
+                  const turns = displayTurns(item, current && comparing === item.id)
+                  const frame = fitImage(image, bounds, turns)
                   const gestures = current ? viewer.gestures(bounds) : undefined
                   const zoomed = current && viewer.zoom > 1
                   // Keep gesture modifiers off the base image and its layout container.
-                  const base = <Image image={image} resizable scaleToFit frame={frame}
+                  const photo = <Image image={image} resizable scaleToFit frame={orientedSize(frame, turns)} rotationEffect={turns * 90}
                     shadow={{ color: 'rgba(0,0,0,0.12)', radius: 5, x: 0, y: 2 }} />
+                  const base = turns % 2 ? <ZStack frame={frame}>{photo}</ZStack> : photo
                   return <VStack frame={{ ...bounds, alignment: 'center' }} clipped={zoomed}>
                     <ZStack alignment="topLeading" frame={frame}>
                       {zoomed ? <ZStack frame={frame} scaleEffect={viewer.zoom} offset={viewer.offset(bounds)}>
@@ -844,7 +872,7 @@ function Scanner() {
                   <Button title="继续拍照" tint={ink} foregroundStyle={ink} systemImage="camera" action={() => run(() => add('camera'))} />
                   <Button title="导入图片" tint={ink} foregroundStyle={ink} systemImage="photo.on.rectangle" action={() => run(() => add('album'))} />
                 </Menu>
-                <Button buttonStyle="plain" frame={frame} action={() => run(() => apply(modified(page.edits, 'rotate')))}>
+                <Button buttonStyle="plain" frame={frame} action={rotate}>
                   <VStack spacing={3} frame={frame} contentShape={{ type: 'rect' }}>
                     {toolIcon('rotate.right')}<Text font={toolFont} fontWeight="medium" lineLimit={1} minScaleFactor={0.86}>旋转 90°</Text>
                   </VStack>

@@ -445,7 +445,7 @@ function showResult(full,points,mode){
  const pixels=reviewPixels(source,edits,960);out.width=pixels.width;out.height=pixels.height;out.getContext('2d').putImageData(pixels,0,0);
  const url=out.toDataURL('image/jpeg',.88),recent=$('#recent'),fly=$('#fly');
  if(url==='data:,')throw Error();
- $('#recent img').src=fly.src=url;recent.hidden=false;
+ $('#recent img').style.transform='';$('#recent img').src=fly.src=url;recent.hidden=false;
  if(fly.animate&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
   const box=recent.getBoundingClientRect(),width=innerWidth*.76,height=innerHeight*.65;
   fly.style.width=width+'px';fly.style.height=height+'px';
@@ -813,12 +813,13 @@ async function renderVariant(item,key){
   const thumb=document.createElement('canvas'),k=Math.min(1,240/Math.max(out.width,out.height));
   thumb.width=Math.max(1,Math.round(out.width*k));thumb.height=Math.max(1,Math.round(out.height*k));
   thumb.getContext('2d').drawImage(out,0,0,thumb.width,thumb.height);
-  return {url,thumbnail:thumb.toDataURL('image/jpeg',.9)};
+  return {url,thumbnail:thumb.toDataURL('image/jpeg',.9),turns:edits.turns};
  }finally{source.width=source.height=out.width=out.height=1}
 }
 async function reviewRender(item,adjusting=false){
  if(renderPage!==item.jpeg){releasePreview();renderPage=item.jpeg}
  if(adjusting)return drawAdjustment(await originalImage(item),item.edits.turns);
+ if(item.rendered)return item.rendered;
  const {turns,points,crop,mode}=item.edits;
  const key=JSON.stringify([turns,crop,points.map(p=>p.map(x=>+x.toFixed(9))),crop==='checked'&&mode==='hd']);
  const id=key+mode;
@@ -843,16 +844,30 @@ async function reviewRender(item,adjusting=false){
   return result;
  }finally{if(prepared?.promise===promise)prepared=null}
 }
-let intent=null,editingReview=false,queuedBack=false,spin=0,rotation=null;
+let intent=null,editingReview=false,queuedBack=false,spin=0,rotation=null,spinBase=0;
+function angleStyle(el,turns){
+ if(!turns)return '';
+ const {clientWidth:w,clientHeight:h,naturalWidth:W,naturalHeight:H}=el;
+ const scale=turns%2&&w&&h&&W&&H?Math.min(w/H,h/W)/Math.min(w/W,h/H):1;
+ return 'rotate('+(turns*90)+'deg) scale('+scale+')';
+}
+function alignPreview(){
+ if(!latest?.rendered)return;
+ const turns=latest.edits.turns-latest.rendered.turns,thumb=$('#recent img');
+ if(!spin)reviewImage.style.transform=angleStyle(reviewImage,turns);
+ thumb.style.transform=angleStyle(thumb,turns);
+}
+reviewImage.onload=$('#recent img').onload=alignPreview;
+new ResizeObserver(alignPreview).observe(reviewImage);
+new ResizeObserver(alignPreview).observe($('#recent img'));
 function stopSpin(){
- rotation?.cancel();rotation=null;spin=0;reviewImage.style.transform='';
+ rotation?.cancel();rotation=null;spin=0;alignPreview();
 }
 function spinLeft(){
- const {clientWidth:w,clientHeight:h,naturalWidth:W,naturalHeight:H}=reviewImage;
- if(!W||!H)return;
- const scale=Math.min(w/H,h/W)/Math.min(w/W,h/H);
+ if(!reviewImage.naturalWidth)return;
  const start=getComputedStyle(reviewImage).transform;
- const end='rotate('+(--spin*90)+'deg) scale('+(spin%2?scale:1)+')';
+ if(!spin)spinBase=latest.edits.turns-latest.rendered.turns;
+ const end=angleStyle(reviewImage,--spin+spinBase)||'rotate(0deg) scale(1)';
  rotation?.cancel();rotation=null;
  reviewImage.style.transform=end;
  if(reviewImage.animate&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
@@ -873,17 +888,24 @@ function queueEdit(rotate,mode){
  if(editingReview)return;
  return reviewAction(async()=>{
   editingReview=true;
+  let pendingLook;
   try{
    while(intent){
     const edits=intent,item={jpeg:latest.jpeg,edits};
     if(rotation)await new Promise(r=>requestAnimationFrame(r));
     if(intent!==edits)continue;
+    // A turn changes only the presentation. Keep the existing decoded image and thumbnail.
+    if(edits.mode===latest.edits.mode)item.rendered=latest.rendered;
+    else if(pendingLook?.mode===edits.mode)item.rendered=pendingLook.rendered;
     const [rendered]=await Promise.all([reviewRender(item),rotation?.finished.catch(()=>{})]);
+    pendingLook={mode:edits.mode,rendered};
     if(intent!==edits)continue;
-    const next=new Image();next.src=rendered.url;await next.decode();
-    if(intent!==edits)continue;
+    if(rendered!==latest.rendered){
+     const next=new Image();next.src=rendered.url;await next.decode();
+     if(intent!==edits)continue;
+    }
     await change('editPage',currentPage,{edits});
-    latest=item;
+    item.rendered=rendered;latest=item;
     if(intent!==edits)continue;
     const turned=spin!==0;
     stopSpin();displayReview(item,rendered);intent=null;
@@ -906,8 +928,10 @@ function updateDots(){
 function displayReview(item,rendered){
  updateDots();
  const opening=review.hidden;
- latest=item;reviewImage.src=rendered.url;$('#recent img').src=rendered.thumbnail;
- document.body.classList.add('reviewing');review.hidden=false;lookPicker(false);syncBar();
+ latest=item;item.rendered=rendered;
+ if(reviewImage.getAttribute('src')!==rendered.url)reviewImage.src=rendered.url;
+ if($('#recent img').getAttribute('src')!==rendered.thumbnail)$('#recent img').src=rendered.thumbnail;
+ document.body.classList.add('reviewing');review.hidden=false;alignPreview();lookPicker(false);syncBar();
  if(opening){
   motion($('#reviewPhoto'),[{opacity:.4,transform:'scale(.95)'},{opacity:1,transform:'none'}]);
   motion($('#reviewBottom'),[{opacity:0,transform:'translateY(12px)'},{opacity:1,transform:'none'}]);
@@ -927,7 +951,7 @@ const corners=(()=>{
   ready=open;main.hidden=!open;$('#reviewPhoto').hidden=open;$('#reviewBottom').hidden=open;$('#applyCorners').hidden=!open;$('#retake').hidden=open;
   $('#back').setAttribute('aria-label',open?'取消调整':'返回拍摄');
   if(open){size();motion(main,[{opacity:.6},{opacity:1}],160)}
-  else{endDrag();display.width=display.height=1;edits=null;motion(reviewImage,[{opacity:.5,transform:'scale(.97)'},{opacity:1,transform:'none'}])}
+  else{endDrag();display.width=display.height=1;edits=null;motion($('#reviewPhoto'),[{opacity:.5,transform:'scale(.97)'},{opacity:1,transform:'none'}])}
  }
  window.addEventListener('resize',()=>{if(ready)size()});
  return {get open(){return ready},cancel:()=>toggle(false),async start(){
