@@ -141,23 +141,33 @@ function outsideInk(gray,w,h,p){
  for(let side=0;side<4;side++){
   const [x,y]=p[side],[a,b]=p[(side+1)%4],len=Math.hypot(a-x,b-y);
   const dx=(a-x)/len,dy=(b-y)/len,sx=Math.round(dx*3),sy=Math.round(dy*3),s=sx+w*sy;
-  let rows=0;
+  // If both ends reach the frame, a flush heading or page number may
+  // be the only indication that this apparent strip of desk is print.
+  const clipped=(u,v)=>u<2||u>=w-2||v<2||v>=h-2;
+  const flush=clipped(x,y)&&clipped(a,b);
+  let rows=0,letterRows=0;
   for(let d=2;d<=depth;d+=d<10?1:2){
    const ox=x+d*dy,oy=y-d*dx;
-   let hits=0,seen=0;
+   let hits=0,seen=0,strokes=0,dark=-Infinity,white=0,last=-3;
    for(let j=3;j<len-3;j++){
     const u=Math.round(ox+j*dx),v=Math.round(oy+j*dy);
     if(u<Math.abs(sx)||v<Math.abs(sy)||u>=w-Math.abs(sx)||v>=h-Math.abs(sy))continue;
     seen++;
     const k=v*w+u;
     const l=gray[k-s],m=gray[k],r=gray[k+s];
-    if(Math.abs(l-r)>38)continue;
+    // A thick white stem need not have dark neighbors exactly 3 px away.
+    if(m<145){
+     if(white&&j-dark<=Math.max(8,depth*.24))strokes++;
+     dark=j;white=0;
+    }else if(m>210)white++;
+    if(j-last<3||Math.abs(l-r)>38)continue;
     if((m>175&&m-Math.max(l,r)>60)||(Math.min(l,r)>165&&Math.min(l,r)-m>60)){
-     j+=2;if(++hits>=5)break;
+     last=j;if(++hits>=5)break;
     }
    }
    if(!seen)break;
    if(hits>=5&&++rows>=2)return true;
+   if(strokes>=(flush?2:4)&&++letterRows>=3)return true;
   }
  }
  return false;
@@ -718,7 +728,7 @@ export function detectStill(source: Data, align = true) {
 async function findEdges(source: Data, align: boolean): Promise<number[][] | null> {
   const web = new WebViewController({ ephemeral: true })
   try {
-    await web.loadHTML(`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:">`)
+    if (!await web.loadHTML(`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:">`)) throw new Error('边缘检测器初始化失败。')
     return await web.callAsyncJavaScript<number[][] | null>(`${detector}${align ? alignment : ''}
       const img=new Image();img.src='data:image/jpeg;base64,'+base64;await img.decode();
       return locateDocument(img,${align})`, { base64: source.toBase64String() })

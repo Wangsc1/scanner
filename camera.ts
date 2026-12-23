@@ -36,6 +36,7 @@ type Session = {
   bytes: number
   maxBytes: number
   receipt: Receipt
+  exitId: number
   action?: string
   dismiss?: () => void
 }
@@ -71,9 +72,11 @@ async function openFinder() {
       return s.receipt
     })
   }
-  await web.addScriptMessageHandler('receipt', ({ sessionId, token }: { sessionId: number, token: number }) => {
+  await web.addScriptMessageHandler('receipt', ({ sessionId, token, exitId }: { sessionId: number, token: number, exitId?: number }) => {
     const s = active(sessionId)
     if (!s) return null
+    // Invalidate a timed-out dismissal before telling the finder it can resume.
+    if (exitId !== undefined && exitId > s.exitId) s.exitId = exitId
     // Fence a request that never arrived, so late delivery cannot commit it.
     if (token === s.receipt.token + 1) s.receipt = { token, status: 'failed' }
     return token === s.receipt.token ? s.receipt : null
@@ -113,10 +116,12 @@ async function openFinder() {
     session.review(bar)
     return true
   })
-  await web.addScriptMessageHandler('exitCamera', ({ sessionId, action }: { sessionId: number, action: string }) => {
+  await web.addScriptMessageHandler('exitCamera', ({ sessionId, action, token, exitId }: { sessionId: number, action: string, token: number, exitId: number }) => {
     const s = active(sessionId)
-    if (!s) return false
-    if (!s.dismiss) return false
+    if (!s?.dismiss || !Number.isInteger(exitId) || exitId <= s.exitId) return false
+    // Only Done may reconcile a missing last write when both replies were lost.
+    if (token !== s.receipt.token && !(action === 'done' && token === s.receipt.token + 1)) return false
+    s.exitId = exitId
     s.action = action
     try { s.dismiss() } catch { s.action = undefined; return false }
     return true
@@ -129,7 +134,7 @@ async function openFinder() {
 export type MountFinder = (dismiss: () => void, review?: ReviewListener) => void
 
 export async function captureDocuments(present: (web: WebViewController, mount: MountFinder) => Promise<void>, maxBytes: number = 64 * 1024 * 1024) {
-  const current: Session = { id: ++nextSession, shots: [], bytes: 0, maxBytes, receipt: { token: 0, status: 'failed' } }
+  const current: Session = { id: ++nextSession, shots: [], bytes: 0, maxBytes, exitId: 0, receipt: { token: 0, status: 'failed' } }
   session = current
   try {
     const web = await openFinder()
@@ -187,7 +192,7 @@ nav .round{width:50px;height:50px;position:relative}nav button.on .round{border-
 #fly{position:absolute;inset:0;pointer-events:none;z-index:1;opacity:0;object-fit:contain;transform-origin:top left}
 #review{position:absolute;inset:0;z-index:3;isolation:isolate;contain:layout paint;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:12px;background:var(--paper);color:var(--ink);padding:max(12px,env(safe-area-inset-top)) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);--glass:#ffffffad;--rim:#ffffffee;--shadow:#13192220;--line:#11162422;--glint:#ffffffbf;--active:#50556119;--menu:#f8f9fbee;--solid:#f5f5f7}
 body.reviewing>main,body.reviewing>header,body.reviewing>footer,body.reviewing>#fly{visibility:hidden}
-#review.nativeBar #reviewTop,#review.nativeBar #reviewBottom{visibility:hidden;pointer-events:none}
+#review.nativeBar #reviewTop,#review.nativeBar #reviewTools,#review.nativeBar #reviewChoices{visibility:hidden;pointer-events:none}
 #reviewPhoto{position:relative;min-width:0;min-height:0;isolation:isolate;overflow:hidden}
 #review img{will-change:transform;position:absolute;inset:0;height:100%;width:100%;object-fit:contain;display:block;transform-origin:50% 50%}
 #reviewTop{display:flex;justify-content:space-between;align-items:center;padding:0 16px;z-index:1}
@@ -303,7 +308,7 @@ const defaultMode='${defaultScanMode}';
 let epoch=0,starting=false,stream,track,timer,watchdog,auto=true,lit=false,busy=false,closed=true,mode=defaultMode,pages=0;
 let anchor=null,since=0,frames=0,latched=false,absent=0,holdUntil=0,flashMisses=0;
 const flashLimit=2,flashHint='补光后未能对准，请按快门手动拍摄，或移开纸张后再试。';
-let sessionId=0,token=0,pageIds=[],uncertain=false,interruption=null;
+let sessionId=0,token=0,exitSequence=0,exitPending=false,pageIds=[],uncertain=false,interruption=null;
 const bridge=window.webkit.messageHandlers;
 async function requestHost(name,body){
  let timeout;
@@ -312,28 +317,33 @@ async function requestHost(name,body){
   return await Promise.race([bridge[name].postMessage(body),deadline]);
  }finally{clearTimeout(timeout)}
 }
-const paused=()=>busy||uncertain||switchingLight||!flashChoices.hidden||closed||document.hidden||!$('#sheet').hidden||!$('#filters').hidden||!$('#review').hidden;
+const paused=(watchRemoval=false)=>busy||uncertain||exitPending||switchingLight||!flashChoices.hidden||closed||document.hidden||!$('#sheet').hidden||!$('#filters').hidden||(!watchRemoval&&!review.hidden);
 function reset(){anchor=null;frames=0;since=0}
+function clearSamples(){
+ for(const c of [sample,small,$('#loupe')])c.width=c.height=1;
+}
 function release(){
- stopStartup();
+ cancelLight?.();cancelLight=null;
+ stopStartup();clearSamples();
  epoch++;starting=false;clearInterval(timer);clearTimeout(watchdog);reset();lit=false;switchingLight=false;flashMenu(false);lightUI();
  if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;track=null;video.srcObject=null;
 }
 async function exit(action){
  if(closed||busy)return;
- const id=sessionId;
- closed=true;release();$('#shutter').disabled=torch.disabled=true;
+ const id=sessionId,exitId=++exitSequence;
+ exitPending=closed=true;release();$('#shutter').disabled=torch.disabled=true;
  try{
-  if(!await requestHost('exitCamera',{sessionId:id,action}))throw Error();
+  if(!await requestHost('exitCamera',{sessionId:id,action,token,exitId}))throw Error();
   if(id===sessionId)clearLast();
  }catch{
   if(id!==sessionId)return;
   // A lost reply can also mean the host has already dismissed this WebView.
   let live;
-  try{live=await requestHost('receipt',{sessionId:id,token})}catch{}
+  try{live=await requestHost('receipt',{sessionId:id,token,exitId})}catch{}
   if(id!==sessionId)return;
   if(live===null){clearLast();return}
-  closed=false;
+  // With neither reply, allow an exit retry but no camera or review writes.
+  exitPending=!live;closed=false;
   captureError(action==='done'?'未能完成，请再次点右上角完成。':'退出未确认，请重试。');
   if(live&&(action==='done'||action==='cancel'))start();
  }
@@ -462,12 +472,15 @@ function clearPreview(){
  for(const el of document.querySelectorAll('#recent img,#fly'))el.removeAttribute('src');
 }
 function clearLast(){
- clearPreview();latest=null;$('#recent').hidden=$('#done').hidden=true;
+ clearPreview();clearSamples();latest=null;$('#recent').hidden=$('#done').hidden=true;
 }
 function distance(a,b){return Math.max(...a.map(([x,y],i)=>Math.hypot(x-b[i][0],y-b[i][1])))}
 function freeze(t){reset();holdUntil=performance.now()+t}
 function check(){
- if(paused()||video.readyState<2||!video.videoWidth){reset();return}
+ // While reviewing, only watch for the same sustained paper-out signal.
+ // Do not arm a capture or keep sampling once the duplicate latch clears.
+ const watching=latched&&!review.hidden;
+ if(paused(watching)||video.readyState<2||!video.videoWidth){reset();return}
  if(!frame.clientWidth||!frame.clientHeight)return;
  drawVisible(sample,320);
  const now=performance.now(),p=paperCorners(sample.getContext('2d').getImageData(0,0,sample.width,sample.height).data,sample.width,sample.height,true);
@@ -480,6 +493,7 @@ function check(){
   reset();return;
  }
  absent=0;
+ if(watching){reset();return}
  if(now<holdUntil)return;
  if(p.some(([x,y])=>Math.min(x,y,1-x,1-y)<.018)){reset();return}
  const visible=frame.getBoundingClientRect();
@@ -569,7 +583,7 @@ async function capture(automatic){
 }
 async function start(){
  // WebKit can defer video.play() indefinitely behind the review overlay.
- if(closed||uncertain||document.hidden||!review.hidden||stream||starting)return;
+ if(closed||exitPending||uncertain||document.hidden||!review.hidden||stream||starting)return;
  starting=true;
  const request=++epoch;
  try{
@@ -592,7 +606,7 @@ async function start(){
  finally{if(request===epoch)starting=false}
 }
 const torch=$('#torch'),flashChoices=$('#flashChoices'),flashItems=flashChoices.querySelectorAll('[data-flash]');
-let flashMode='off',switchingLight=false;
+let flashMode='off',switchingLight=false,cancelLight=null;
 function lightUI(){
  torch.classList.toggle('on',lit);
  torch.dataset.flashMode=flashMode;
@@ -605,25 +619,40 @@ function lightUI(){
  }
 }
 async function setLight(enabled){
- const active=track;
+ const active=track,request=epoch;
  if(!active||torch.disabled||switchingLight)return false;
  if(lit===enabled)return true;
  switchingLight=true;
+ let timeout,expired=false;
+ const deadline=new Promise((_,reject)=>{
+  cancelLight=()=>reject(Error());
+  timeout=setTimeout(()=>{expired=true;reject(Error())},2500);
+ });
  try{
-  await active.applyConstraints({advanced:[{torch:enabled}]});
-  if(track!==active)return false;
+  await Promise.race([active.applyConstraints({advanced:[{torch:enabled}]}),deadline]);
+  if(request!==epoch)return false;
   const state=active.getSettings?.().torch;
   lit=typeof state==='boolean'?state:enabled;
   if(lit!==enabled)throw Error();
   return true;
  }catch{
-  if(track===active){
+  if(request!==epoch)return false;
+  if(expired){
+   // A delayed constraint may still switch on the lamp. Retire this track
+   // and restart unlit rather than reusing it for the next shot.
+   flashMode='off';release();$('#shutter').disabled=torch.disabled=true;
+   captureError('补光超时，已关闭补光。请重新拍摄。');
+   if(busy)interruption='native';else start();
+  }else{
    lit=active.getSettings?.().torch??lit;
    flashMode=lit?'on':'off';torch.disabled=!lit;
    captureError(lit?'补光灯未能关闭，请点关闭重试。':'当前相机无法开启补光灯。');
   }
   return false;
- }finally{if(track===active){switchingLight=false;lightUI()}}
+ }finally{
+  clearTimeout(timeout);
+  if(request===epoch){cancelLight=null;switchingLight=false;lightUI()}
+ }
 }
 function needsFlash(){
  drawVisible(sample,96);
@@ -652,8 +681,10 @@ torch.onclick=()=>{
 for(const el of flashItems)el.onclick=async()=>{
  if(busy||switchingLight||torch.disabled)return;
  flashMenu(false);$('#captureError').hidden=true;
- const choice=el.dataset.flash;
- if(await setLight(choice==='on')){flashMode=choice;lightUI()}
+ const choice=el.dataset.flash,request=epoch;
+ const changed=await setLight(choice==='on');
+ if(request!==epoch)return;
+ if(changed){flashMode=choice;lightUI()}
  freeze(500);
 };
 // Retakes require an explicit shutter press without changing the normal shutter preference.
@@ -727,7 +758,7 @@ function showDiscard(){
  $('#sheet').hidden=false;syncBar();
 }
 async function reviewAction(fn){
- if(busy||closed)return;
+ if(busy||closed||exitPending)return;
  busy=true;review.setAttribute('aria-busy','true');$('#captureError').hidden=true;reset();
  try{await fn()}catch{captureError('预览操作未完成，请重试。')}
  finally{review.removeAttribute('aria-busy');finishBusy(450)}
@@ -954,7 +985,7 @@ const corners=(()=>{
   ready=open;main.hidden=!open;$('#reviewPhoto').hidden=open;$('#reviewBottom').hidden=open;$('#applyCorners').hidden=!open;$('#retake').hidden=open;
   $('#back').setAttribute('aria-label',open?'取消调整':'返回拍摄');
   if(open){size();motion(main,[{opacity:.6},{opacity:1}],160)}
-  else{endDrag();display.width=display.height=1;edits=null;motion($('#reviewPhoto'),[{opacity:.5,transform:'scale(.97)'},{opacity:1,transform:'none'}])}
+  else{endDrag();loupe.width=loupe.height=display.width=display.height=1;edits=null;motion($('#reviewPhoto'),[{opacity:.5,transform:'scale(.97)'},{opacity:1,transform:'none'}])}
  }
  window.addEventListener('resize',()=>{if(ready)size()});
  return {get open(){return ready},cancel:()=>toggle(false),async start(){
@@ -1046,7 +1077,7 @@ window.addEventListener('pagehide',release);document.addEventListener('visibilit
 window.openScanner=(id=closed?sessionId+1:sessionId)=>{
  if(id<=sessionId)return;
  if(!closed)release();
- sessionId=id;token=0;pageIds=[];uncertain=false;interruption=null;
+ sessionId=id;token=0;exitSequence=0;exitPending=false;pageIds=[];uncertain=false;interruption=null;
  closed=false;flashMode='auto';lastDelete=-Infinity;pages=0;currentPage=0;retaking=false;latched=false;absent=0;holdUntil=0;auto=true;selectMode(defaultMode);
  flashMisses=0;clearLast();$('#captureError').hidden=true;shutterUI();$('#count').textContent='';
  $('#done').disabled=$('#shutter').disabled=$('#torch').disabled=true;

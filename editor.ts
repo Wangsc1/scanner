@@ -4,7 +4,7 @@ export const filterTitles: Record<Mode, string> = {
   color: '原图', hd: '智能高清', shadow: '去阴影', erase: '去除手写', bright: '增亮',
   sharp: '增强锐化', save: '省墨', gray: '灰度', ink: '黑白', invert: '反色'
 }
-export type Edits = { crop?: 'auto' | 'manual' | 'checked', points: number[][], turns: number, mode: Mode, strength?: number, strokes?: number[][][] }
+export type Edits = { crop?: 'auto' | 'manual' | 'checked', points: number[][], turns: number, mode: Mode, strength?: number, strokes?: number[][][], strokeGroups?: number[], manualOnly?: boolean }
 export type Change = Mode | 'rotate'
 
 export function modified(previous: Edits | undefined, change: Change): Edits {
@@ -249,17 +249,22 @@ function verifySeams(src,w,h,frame,bounds){
    let rows=0;
    for(let j=1;j<maxInset;j+=step){
     const v=edge+sign*j/depth;
-    let peaks=0;
+    let peaks=0,stems=0,dark=-Infinity,white=false;
     for(let x=4*step;x<span-4*step;x+=step){
      const u=x/span;
-     if(sign*adjusted[Math.round(u*end)]*depth<=j)continue;
-     const m=lum(u,v);if(m<165)continue;
+     if(sign*adjusted[Math.round(u*end)]*depth<=j){dark=-Infinity;white=false;continue}
+     const m=lum(u,v);
+     if(m>=0&&m<145){
+      if(white&&x-dark<=Math.max(step*8,span*.05))stems++;
+      dark=x;white=false;
+     }else if(m>210)white=true;
+     if(m<165)continue;
      const l=lum(u-4*step/span,v),r=lum(u+4*step/span,v);
      if(l<0||r<0||m-Math.max(l,r)<55)continue;
      if(++peaks>=4)break;
      x+=2*step;
     }
-    if(peaks>=4&&++rows>=2)return null;
+    if((peaks>=4||stems>=2)&&++rows>=2)return null;
    }
   }
   return adjusted;
@@ -915,6 +920,15 @@ function fitPage(plane,cols,rows){
  for(const l of guides)checks.push({vertical:false,points:l.points.map(p=>({x:p.x,dy:p.dy+l.center}))});
  const grid=flatGrid(lines,cols,rows)??tableField(lines,cols,rows)??
   (edits.crop==='auto'?textSkew(fragments,cols,rows):null);
+ // A fitted grid may extend beyond the image. Keep the rim of a full
+ // sheet fixed, and validate the tapered map, not the extrapolated one.
+ if(grid&&edits.crop==='checked'){
+  const {N,dx,dy}=grid;
+  for(let y=0,k=0;y<N;y++)for(let x=0;x<N;x++,k++){
+   dx[k]=flatMargin(dx[k],0,0,x/(N-1));
+   dy[k]=flatMargin(dy[k],0,0,y/(N-1));
+  }
+ }
  const stable=keepMesh(grid,null,checks,cols,rows);
  const combined=alignText(plane,cols,rows,stable,guides,lines);
  if(combined===stable)return stable;
@@ -1022,7 +1036,15 @@ function rectify(limit){
 }
 function paint(c,lines,w,h){
  c.save();c.setTransform(1,0,0,1,0,0);c.lineJoin='round';c.lineCap='round';c.strokeStyle='#fff';c.lineWidth=Math.max(2,Math.min(w,h)*.034);
- for(const line of lines){if(!line.length)continue;c.beginPath();c.moveTo(line[0][0]*w,line[0][1]*h);for(const [x,y] of line)c.lineTo(x*w,y*h);c.stroke()}
+ for(const line of lines){
+  if(!line.length)continue;
+  const [a,b]=line[0];c.beginPath();
+  // WebKit can skip a zero-length stroke (tap or last re-entry sample).
+  if(line.every(([x,y])=>x===a&&y===b)){
+   c.fillStyle='#fff';c.arc(a*w,b*h,c.lineWidth/2,0,2*Math.PI);c.fill();continue;
+  }
+  c.moveTo(a*w,b*h);for(const [x,y] of line)c.lineTo(x*w,y*h);c.stroke();
+ }
  c.restore();
 }
 function paperLight(d,w,h,erase){
@@ -1108,7 +1130,84 @@ function paperLight(d,w,h,erase){
    for(let j=y0;j<y1;j++)solid.fill(1,j*cols+x0,j*cols+x1);
   }
  }
+ if(erase&&colorTiles.some(v=>v>0))protectColorPrint(d,w,h,solid,size,cols);
  return {white,size,cols,rows,solid};
+}
+// Color alone cannot distinguish ink from a printed price. Look for rows of
+// separate red or blue glyphs with similar height, baseline and spacing.
+// A long continuous pen stroke or a check mark is not a row of type.
+function protectColorPrint(d,w,h,solid,size,cols){
+ const step=Math.ceil(Math.max(w,h)/1600),W=Math.ceil(w/step),H=Math.ceil(h/step);
+ const mask=new Uint8Array(W*H);
+ for(let y=0,k=0;y<h;y+=step)for(let x=0;x<w;x+=step,k++){
+  const i=4*(y*w+x),r=d[i],g=d[i+1],b=d[i+2];
+  if(r-Math.max(g,b)>32)mask[k]=1;
+  if(b-Math.max(g,r)>32)mask[k]=2;
+ }
+ function protect(left,top,right,bottom){
+  const x=Math.max(0,Math.floor(left*step/size)),y=Math.max(0,Math.floor(top*step/size));
+  const end=Math.min(cols,1+Math.floor(right*step/size));
+  for(let j=y;j<=Math.floor(bottom*step/size)&&j*cols<solid.length;j++)solid.fill(1,j*cols+x,j*cols+end);
+ }
+ const queue=[],glyphs=[];
+ for(let k=0;k<mask.length;k++){
+  const hue=mask[k];if(!hue||hue>2)continue;
+  let left=k%W,right=left,top=(k/W)|0,bottom=top,count=0;
+  queue.push(k);mask[k]=hue+2;
+  while(queue.length){
+   const q=queue.pop(),x=q%W,y=(q/W)|0;
+   left=Math.min(left,x);right=Math.max(right,x);bottom=Math.max(bottom,y);count++;
+   for(let j=Math.max(0,y-1);j<=Math.min(H-1,y+1);j++)for(let i=Math.max(0,x-1);i<=Math.min(W-1,x+1);i++){
+    const p=j*W+i;if(mask[p]===hue){mask[p]=hue+2;queue.push(p)}
+   }
+  }
+  const a=right-left+1,b=bottom-top+1;
+  // Preserve a regular stamp rim when it surrounds separate ink of the
+  // same hue. A single loop without an imprint is not sufficient.
+  if(a>=24&&Math.abs(a-b)<a*.13&&count>a*b*.05&&count<a*b*.4){
+   const cx=(left+right)/2,cy=(top+bottom)/2;
+   let rim=0,inside=0;
+   for(let j=0;j<24;j++){
+    const angle=Math.PI*j/12;
+    for(let r=.49;r>=.44;r-=.02){
+     const x=Math.round(cx+r*(a-1)*Math.cos(angle)),y=Math.round(cy+r*(b-1)*Math.sin(angle));
+     if(mask[y*W+x]===hue+2){rim++;break}
+    }
+   }
+   if(rim>=22){
+    for(let y=top+Math.floor(b*.25);y<=bottom-b*.25;y++)for(let x=left+Math.floor(a*.25);x<=right-a*.25;x++)if(mask[y*W+x]===hue)inside++;
+    if(inside>a*b*.016)protect(left-1,top-1,right+1,bottom+1);
+   }
+  }
+  if(count<10||count<a*b*.12||Math.max(a,b)<5||Math.max(a,b)>Math.min(W,H)*.18)continue;
+  glyphs.push({left,right,top,bottom,hue});
+ }
+ for(const vertical of [false,true]){
+  const lines=[];
+  glyphs.sort((a,b)=>vertical?a.top-b.top:a.left-b.left);
+  for(const g of glyphs){
+   const x=vertical?g.top:g.left,end=vertical?g.bottom:g.right;
+   const y=vertical?g.left:g.top,last=vertical?g.right:g.bottom;
+   const height=last-y+1,mid=(y+last)>>1;
+   if(height<5||end-x>height*1.6)continue;
+   const drift=Math.max(1,Math.round(height*.15));
+   let best=null;
+   for(let i=mid-drift;i<=mid+drift;i++){
+    const line=lines[i];
+    if(!line||line.hue!==g.hue||x-line.end>height*1.4||line.end-x>height*.2)continue;
+    if(Math.abs(line.height-height)>height*.28||Math.abs(last-line.last)>drift)continue;
+    if(!best||line.count>best.count)best=line;
+   }
+   const line=lines[mid]={x:best?.x??x,end,height,last,hue:g.hue,count:(best?.count??0)+1,protected:false};
+   if(line.count<4||end-line.x<height*2.4)continue;
+   // Include punctuation in the gaps. Extend an already protected run only
+   // from its previous end so a long line costs linear time.
+   const from=best.protected?best.end:line.x,pad=Math.ceil(height*.2);
+   line.protected=true;
+   if(vertical)protect(y-pad,from-1,last+pad,end+1);
+   else protect(from-1,y-pad,end+1,last+pad);
+  }
+ }
 }
 // A broad gray band with repeated white lettering is print, not a local white point.
 function protectLettering(d,mono,w,h,white,size,cols,rows){
@@ -1120,9 +1219,13 @@ function protectLettering(d,mono,w,h,white,size,cols,rows){
    const baseAt=j=>(end?depth-1-j:j)*across;
    for(let j=0;j<depth*.2;j+=step){
     const base=baseAt(j);
-    let dark=0,hits=0;
+    let dark=0,hits=0,stems=0,prev=-Infinity,whiteInk=false;
     for(let i=4*step;i<span-4*step;i+=step){
      const k=base+i*stride,p=4*k;
+     if(mono[k]<145){
+      if(whiteInk&&i-prev<=Math.max(step*8,span*.05))stems++;
+      prev=i;whiteInk=false;
+     }else if(mono[k]>210)whiteInk=true;
      if(mono[k]<155&&Math.max(d[p],d[p+1],d[p+2])-Math.min(d[p],d[p+1],d[p+2])<26)dark++;
      if(mono[k]<=180)continue;
      const left=mono[k-4*step*stride],right=mono[k+4*step*stride];
@@ -1130,7 +1233,7 @@ function protectLettering(d,mono,w,h,white,size,cols,rows){
     }
     if(dark*step>=span*.55){
      if(start<0)start=j;
-     if(hits>=5)letterRows++;
+     if(hits>=5||stems>=2)letterRows++;
      continue;
     }
     if(start>=0&&letterRows>=2&&j-start>=size){
@@ -1243,14 +1346,49 @@ function ruleRuns(d,w,h,mask){
  }
  return axes;
 }
+// Dot matrix printing may have no large stroke at all. Seed a local lattice
+// with three similarly sized, equally spaced dots. Require support on more
+// than one row and column; include isolated decimal points on the same grid.
+function printedDots(mask,w,h){
+ // The high nibble of a component's center holds its diameter and a keep bit.
+ const diameter=i=>(mask[i]>>4)&7;
+ const group=[];
+ for(let k=0;k<mask.length;k++){
+  if(mask[k]<16||mask[k]>=128)continue;
+  const x=k%w,y=(k/w)|0,size=diameter(k),limit=3*size+1;
+  const similar=i=>diameter(i)&&Math.abs(diameter(i)-size)<=size*.4;
+  for(const stride of [1,w]){
+   const reach=Math.min(limit, stride===1?Math.min(x,w-1-x):Math.min(y,h-1-y));
+   let pitch=0;
+   for(let p=Math.max(2,size);p<=reach;p++){
+    if(similar(k-stride*p)&&similar(k+stride*p)){pitch=p;break}
+   }
+   if(!pitch)continue;
+   const radius=6*pitch,tolerance=pitch*.18;
+   group.length=0;
+   let across=0;
+   for(let v=Math.max(0,y-radius);v<=Math.min(h-1,y+radius);v++){
+    if(Math.abs(v-y-Math.round((v-y)/pitch)*pitch)>tolerance)continue;
+    for(let u=Math.max(0,x-radius);u<=Math.min(w-1,x+radius);u++){
+     const q=v*w+u;
+     if(!similar(q)||Math.abs(u-x-Math.round((u-x)/pitch)*pitch)>tolerance)continue;
+     group.push(q);
+     if(Math.abs(stride===1?v-y:u-x)>=pitch-tolerance)across++;
+    }
+   }
+   if(group.length>=7&&across>=3){for(const q of group)mask[q]|=128;break}
+  }
+ }
+}
 // Mark substantial strokes first. Neighboring dust grains must not protect
 // each other as if they were letters in a word.
 function clearSpecks(d,w,h,mask){
  const unit=Math.max(.65,Math.min(w,h)/1152),span=Math.ceil(6*unit);
  const queue=new Int32Array(Math.ceil(40*unit*unit)+1);
+ let dots=0;
  for(let k=0,i=0;k<mask.length;k++,i+=4)if(!mask[k]&&Math.min(d[i],d[i+1],d[i+2])<248)mask[k]=1;
  function collect(k,from,to){
-  let count=1,left=k%w,right=left,top=(k/w)|0,bottom=top,peak=0,solid=0,keep=false;
+  let count=1,left=k%w,right=left,top=(k/w)|0,bottom=top,peak=0,solid=0,keep=mask[k]>=128;
   mask[k]=to;queue[0]=k;
   for(let n=0;n<count&&count<queue.length;n++){
    const p=queue[n],x=p%w,y=(p/w)|0,i=4*p;
@@ -1260,13 +1398,19 @@ function clearSpecks(d,w,h,mask){
    if(Math.max(d[i],d[i+1],d[i+2])-low>14)keep=true;
    for(let v=Math.max(0,y-1);v<=Math.min(h-1,y+1)&&count<queue.length;v++)for(let u=Math.max(0,x-1);u<=Math.min(w-1,x+1);u++){
     const q=v*w+u;
-    if(mask[q]>=3)keep=true;
-    if(mask[q]!==from)continue;
+    if((mask[q]&15)>=3||mask[q]>=128)keep=true;
+    if((mask[q]&15)!==from)continue;
     mask[q]=to;queue[count++]=q;
     if(count===queue.length)break;
    }
   }
   if(solid>=Math.ceil(12*unit*unit)||count===queue.length||Math.max(right-left,bottom-top)>=(solid>=count*.35?span:2*span))keep=true;
+  if(from===1&&!keep&&peak>155&&solid>=count*.5){
+   const center=((top+bottom)>>1)*w+((left+right)>>1);
+   if(mask[center]===2&&Math.abs((bottom-top)-(right-left))<=unit+1){
+    mask[center]|=Math.min(7,Math.round(Math.sqrt(solid)))<<4;dots++;
+   }
+  }
   if(from===2&&!keep){
    const pad=Math.ceil((peak>170?15:7)*unit),dy=Math.ceil(pad*(peak>170 ? .58 : .42));
    let support=0;
@@ -1285,7 +1429,8 @@ function clearSpecks(d,w,h,mask){
   }
  }
  for(let k=0;k<mask.length;k++)if(mask[k]===1)collect(k,1,2);
- for(let k=0;k<mask.length;k++)if(mask[k]===2)collect(k,2,0);
+ if(dots>=7)printedDots(mask,w,h);
+ for(let k=0;k<mask.length;k++)if((mask[k]&15)===2)collect(k,2,0);
 }
 // Use one axis for the whole rule. Only replace observed neutral ink: a blank
 // gap, a colored annotation or a stroke crossing the rule is not a grid pixel.
@@ -1423,15 +1568,23 @@ function cleanGrid(d,w,h,axes,mask){
   }
   if(!safe||!arm(a,x,-1,left)||!arm(a,x,1,right)||!arm(b,y,-1,top)||!arm(b,y,1,bottom))continue;
   // Refuse to join across a break, a blank corner or an intentionally erased section.
+  let wideRows=0,wideCols=0;
   for(let j=-jointSize;j<=jointSize&&safe;j++){
-   let row=false,col=false;
+   // A second dark run separated by paper may be punctuation or a
+   // check mark. Repainting the entire junction would destroy it.
+   let row=0,col=0,rowGap=false,colGap=false;
    for(let i=-jointSize;i<=jointSize;i++){
-    if(d[4*((y+j)*w+x+i)+1]<128)row=true;
-    if(d[4*((y+i)*w+x+j)+1]<128)col=true;
+    const r=d[4*((y+j)*w+x+i)+1],c=d[4*((y+i)*w+x+j)+1];
+    if((rowGap&&r<128)||(colGap&&c<128)){safe=false;break}
+    if(r<128)row++;else if(row&&r>190)rowGap=true;
+    if(c<128)col++;else if(col&&c>190)colGap=true;
    }
    if(((j<0?top:bottom)&&!row)||((j<0?left:right)&&!col))safe=false;
+   // A dot touching both arms can have no separating gap at all.
+   if(row>b.target*1.35+unit&&row<=jointSize)wideRows++;
+   if(col>a.target*1.35+unit&&col<=jointSize)wideCols++;
   }
-  if(!safe)continue;
+  if(!safe||(wideRows>=2&&wideCols>=2))continue;
   junctions.push({x,y,a,b,left,right,top,bottom});
  }
  for(const vertical of [false,true]){
@@ -1649,7 +1802,7 @@ export async function renderImages(source: Data, edits: Edits, target: 'full' | 
 }
 
 export const cropControls = `
-let preview=false, drag=-1, ready=false, line=null, pointer=null, grab=null;
+let preview=false, drag=-1, ready=false, line=null, pointer=null, grab=null, strokeGroup=-1;
 const loupe=$('#loupe');
 const inReview=main.id==='adjustStage';
 let handleFrame=0;
@@ -1726,6 +1879,9 @@ function erasePoint(e){
  const inside=x>=0&&x<=1&&y>=0&&y<=1;
  if(!line){
   if(!inside)return;
+  // Re-entry starts a separate path but belongs to the same undo action.
+  if(strokeGroup<0)strokeGroup=edits.strokeGroups.push(0)-1;
+  edits.strokeGroups[strokeGroup]++;
   line=[[x,y]];edits.strokes.push(line);
   paint(display.getContext('2d'),[line],display.width,display.height);
   return;
@@ -1765,7 +1921,7 @@ main.onpointermove=e=>{
 function endDrag(e){
  if(e&&pointer!==null&&e.pointerId!==pointer)return;
  if(handleFrame){cancelAnimationFrame(handleFrame);handleFrame=0}
- pointer=null;grab=null;line=null;drag=-1;loupe.hidden=true;drawHandles();
+ pointer=null;grab=null;line=null;strokeGroup=-1;drag=-1;loupe.hidden=true;drawHandles();
 }
 main.onpointerup=main.onpointercancel=main.onlostpointercapture=endDrag;
 window.addEventListener('blur',()=>endDrag());
@@ -1813,7 +1969,11 @@ function updateCrop(){
 function toggleLabel(title,path){
  $('#toggle span').textContent=title;$('#toggleIcon').setAttribute('d',path);
 }
-if(erasing){edits.strokes=edits.strokes||[];toggleLabel('撤销','M9 5L3 11L9 17M3 11H15A5 5 0 0 1 15 21H12')}
+if(erasing){
+ edits.strokes=edits.strokes||[];
+ edits.strokeGroups=edits.strokeGroups??edits.strokes.map(()=>1);
+ toggleLabel('撤销','M9 5L3 11L9 17M3 11H15A5 5 0 0 1 15 21H12');
+}
 ${cropControls}
 ${kernel}
 function render(){
@@ -1823,7 +1983,10 @@ function render(){
   const k=Math.min(1,2048/longest,Math.max(1000/longest,fitScale(source)*devicePixelRatio));
   display.width=Math.max(1,Math.round(source.width*k));display.height=Math.max(1,Math.round(source.height*k));
   const c=display.getContext('2d'),w=display.width,h=display.height;c.drawImage(source,0,0,w,h);
-  const img=c.getImageData(0,0,w,h);enhance(img.data,w,h,'erase',.65);c.putImageData(img,0,0);paint(c,edits.strokes,w,h);size();return;
+  if(!edits.manualOnly){
+   const img=c.getImageData(0,0,w,h);enhance(img.data,w,h,'erase',.65);c.putImageData(img,0,0);
+  }
+  paint(c,edits.strokes,w,h);size();return;
  }
  updateCrop();
  const out=preview?rectify(1000):source;
@@ -1838,7 +2001,14 @@ function render(){
 
  size();
 }
-$('#toggle').onclick=()=>{endDrag();if(erasing)edits.strokes.pop();else preview=!preview;render()};
+$('#toggle').onclick=()=>{
+ endDrag();
+ if(erasing){
+  const count=edits.strokeGroups.pop();
+  if(count)edits.strokes.splice(-count);
+ }else preview=!preview;
+ render();
+};
 window.getCropEdits=()=>{updateCrop();return ready&&valid(edits.points)?edits:null};
 if(erasing){
  $('#cancel').onclick=()=>window.webkit.messageHandlers.cancel.postMessage(null);

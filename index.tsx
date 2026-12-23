@@ -97,27 +97,11 @@ function TextRecognition({ pages, index, onChange }: {
   async function copyAll() {
     const list = resolved.current
     list[index] = page
-    let pending = list.flatMap((p, i) => p.status === 'pending' ? [i] : [])
-    while (true) {
-      for (const i of pending) {
-        const result = await recognize(list[i])
-        list[i] = result
-        if (i === index) update(result)
-        else onChange(result)
-      }
-      const empty = list.flatMap((p, i) => p.status === 'empty' ? [i] : [])
-      if (!empty.length) break
-      const canSkip = list.some(p => p.text.trim())
-      const choice = await Dialog.actionSheet({
-        title: '部分页面未识别到文字',
-        message: `第 ${empty.map(i => i + 1).join('、')} 页没有识别结果，请核对是否为空白页。`,
-        actions: [{ label: '重新识别这些页' }, ...(canSkip ? [{ label: '跳过这些页并复制' }] : [])]
-      })
-      if (choice === 1 && canSkip) break
-      if (choice !== 0) return
-      pending = empty
-    }
-    await copyText(list)
+    await copyText(list, 1, (result, i) => {
+      list[i] = result
+      if (i === index) update(result)
+      else onChange(result)
+    })
   }
 
   async function retry() {
@@ -142,7 +126,7 @@ function TextRecognition({ pages, index, onChange }: {
         <TextField key={String(index)} title="本页文字" disabled={busy} value={page.text} axis="vertical" font="body" lineLimit={{ min: 10, max: 24 }}
           onChanged={(text: string) => {
             if (lock.current) return
-            update({ ...page, text, status: 'edited' })
+            update({ ...page, text, status: 'edited', previousText: page.staleText ? page.previousText : undefined })
           }} />
         <HStack spacing={8} padding={{ vertical: 3 }}>
           {[
@@ -502,8 +486,8 @@ function Scanner() {
     setPages(store.value.map(p => p.id === replacement.id ? replacement : p))
   }
 
-  function checkBudget(next: Page[], rollback: Page[] = []) {
-    if (pageBytes(next) > sessionBudget || pageBytes([...rollback, ...next]) > sessionBudget * 1.5) {
+  function checkBudget(next: Page[], limit = sessionBudget) {
+    if (pageBytes(next) > limit) {
       throw new Error('本次文稿较大，未应用更改。请先分享保存，再分批处理。')
     }
   }
@@ -700,10 +684,12 @@ function Scanner() {
           if ((!batch && i !== index) || same(pages[i])) continue
           const edits = { ...modified(pages[i].edits, mode), strength }
           next[i] = await processed(pages[i], edits)
-          checkBudget(next, batch ? pages : [])
+          // Intermediate pages may grow before subsequent pages shrink.
+          if (batch) checkBudget([...pages, ...next], sessionBudget * 1.5)
         }
         // A rotation can finish while the filter is still processing the old orientation.
         for (let i = 0; i < job.turns; i++) next[index] = rotatePage(next[index])
+        checkBudget(next)
         setPages(next)
       } finally {
         filtering.current = null
@@ -722,7 +708,9 @@ function Scanner() {
         await web.addScriptMessageHandler('cancel', () => result.close?.())
         await web.addScriptMessageHandler('finish', (edits: Edits) => result.close?.(edits))
       }
-      if (!await web.loadHTML(editorHTML(page.original.toBase64String(), page.edits, erase))) throw new Error('无法打开图像编辑器。')
+      const manualOnly = erase && (page.edits?.mode ?? 'color') === 'color'
+      const initial = manualOnly ? { ...modified(page.edits, 'color'), manualOnly: true } : page.edits
+      if (!await web.loadHTML(editorHTML(page.original.toBase64String(), initial, erase))) throw new Error('无法打开图像编辑器。')
       await Navigation.present({
         element: <CropSheet web={web} session={result} />,
         modalPresentationStyle: 'fullScreen', swipeBackBehavior: 'disabled'
@@ -730,6 +718,7 @@ function Scanner() {
     } finally { web.dispose() }
     if (!result.edits) return
     if (erase) {
+      delete result.edits.manualOnly
       const before = page.edits?.strokes ?? []
       const after = result.edits.strokes ?? []
       if (before.length === after.length && before.every((line, i) => line.length === after[i].length &&
@@ -756,7 +745,9 @@ function Scanner() {
     const entryFrame = { width: Math.min(380, barWidth), height: 56, alignment: 'center' as const }
     const artWidth = Math.min(barWidth, Math.max(136, Math.min(272, availableHeight * 0.44)))
     const centerWidth = Math.max(0, barWidth - pageActionFrame.width * 2)
-    const adjusting = hasStrength(page?.edits?.mode) || page?.edits?.mode === 'erase'
+    const manualOnly = (page?.edits?.mode ?? 'color') === 'color'
+    const showEraser = manualOnly || page?.edits?.mode === 'erase'
+    const adjusting = hasStrength(page?.edits?.mode) || showEraser
     const navHeight = adjusting && count > 1 ? 24 : 36
     const navigation = <HStack spacing={3}>
       {count > 1 ? <Button buttonStyle="plain" disabled={index === 0} action={() => select(pages[index - 1]?.id)}>
@@ -839,11 +830,11 @@ function Scanner() {
             </Button>
             <HStack spacing={8} frame={{ width: centerWidth, height: pageActionFrame.height }}>
               {!adjusting || count === 1 ? navigation : null}
-              {page.edits?.mode === 'erase'
+              {showEraser
                 ? <Button buttonStyle="plain" action={() => run(() => startCrop(true))}>
                   <VStack frame={pageActionFrame} contentShape={{ type: 'rect' }}>
                     <Image systemName="eraser" font={17} frame={pageIconFrame} foregroundStyle="primary"
-                      accessibilityLabel="手动擦除" background={<Circle fill={card} stroke={cardStroke} />} />
+                      accessibilityLabel={manualOnly ? '仅手动擦除' : '手动擦除'} background={<Circle fill={card} stroke={cardStroke} />} />
                   </VStack>
                 </Button>
                 : adjusting ? <FilterStrength key={`${page.id}:${page.edits?.mode}`} page={page} choose={filter} busy={busy} /> : null}

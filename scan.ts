@@ -29,6 +29,7 @@ export type Page = {
   comparison?: Data
   text: string
   staleText?: boolean
+  previousText?: { version: string, recognized?: string }
   status: 'ok' | 'empty' | 'pending' | 'edited'
 }
 
@@ -71,6 +72,27 @@ export function displayTurns(page: Page, comparing = false) {
   return (page.edits.turns - page.rotationBase.turns + 4) % 4
 }
 
+// Identify the exact pixels and orientation without retaining superseded image buffers.
+const imageVersions = new WeakMap<Data, number>()
+let nextVersion = 0
+function imageVersion(page: Page) {
+  if (!imageVersions.has(page.result)) imageVersions.set(page.result, ++nextVersion)
+  return `${imageVersions.get(page.result)}:${displayTurns(page)}`
+}
+
+function syncText(page: Page, next: Page): Page {
+  if (page.status === 'pending' && !page.previousText) return next
+  const version = page.previousText?.version ?? imageVersion(page)
+  const same = version === imageVersion(next)
+  if (page.status === 'edited') {
+    return { ...next, staleText: !same, previousText: same ? undefined : { version } }
+  }
+  if (page.result !== next.result) return { ...next, text: '', status: 'pending', previousText: undefined }
+  const text = page.previousText?.recognized ?? page.text
+  if (same) return { ...next, text, previousText: undefined, status: text ? 'ok' : 'empty' }
+  return { ...next, text: '', status: 'pending', previousText: { version, recognized: text } }
+}
+
 export function rotatePage(page: Page): Page {
   const base = page.rotationBase ?? page.edits ?? modified(undefined, 'color')
   const nextTurn = modified(page.edits, 'rotate')
@@ -79,8 +101,7 @@ export function rotatePage(page: Page): Page {
   const compareOriginal = edits.mode === 'color' && !edits.strokes?.length
   const comparison = compareOriginal ? (edits.turns || edits.crop === 'auto' || edits.crop === 'manual' ? page.original : undefined) : page.comparison
   const next = { ...page, edits, rotationBase, comparison }
-  if (page.status === 'edited') return { ...next, staleText: true }
-  return { ...next, text: '', status: 'pending' }
+  return syncText(page, next)
 }
 
 export async function recognize(page: Page): Promise<Page> {
@@ -95,7 +116,7 @@ export async function recognize(page: Page): Promise<Page> {
     usesLanguageCorrection: true, minimumTextHeight: 0.008
   })
   const text = result.text.trim()
-  return { ...page, text, staleText: false, status: text ? 'ok' : 'empty' }
+  return { ...page, text, staleText: false, previousText: undefined, status: text ? 'ok' : 'empty' }
 }
 
 function pageFromJPEG(jpeg: Data, thumbnail = true): Page {
@@ -127,32 +148,53 @@ export function applyEdit(page: Page, jpeg: Data, edits?: Edits, before?: Data):
     Math.abs(x - (i === 1 || i === 2 ? 1 : 0)) > 1e-6 || Math.abs(y - (i >= 2 ? 1 : 0)) > 1e-6))
   const comparison = before ?? (geometryChanged && !edits?.strokes?.length ? page.original : undefined)
   const next = { ...page, edits, rotationBase: undefined, result: jpeg, comparison }
-  if (page.status === 'edited') return { ...next, staleText: page.staleText || page.result !== jpeg }
-  return { ...next, text: '', status: 'pending' }
+  return syncText(page, next)
 }
 
-export async function copyText(pages: Page[], firstPage = 1) {
-  const stale = pages.flatMap((p, i) => p.staleText && p.text.trim() ? [firstPage + i] : [])
-  let source = pages
+export async function copyText(pages: Page[], firstPage = 1, onRecognized?: (page: Page, index: number) => void) {
+  const stale = pages.flatMap((p, i) => p.staleText && p.text.trim() ? [i] : [])
+  const numbers = (indices: number[]) => indices.map(i => firstPage + i).join('、')
+  const parts = pages.map(p => p.text.trim())
+  const temporary = new Set<number>()
   if (stale.length) {
     const choice = await Dialog.actionSheet({
       title: '校对后图片已更改',
-      message: `第 ${stale.join('、')} 页的校对稿可能含已裁掉或擦除的内容。本次选择不会覆盖校对稿。`,
+      message: `第 ${numbers(stale)} 页的校对稿可能含已裁掉或擦除的内容。本次选择不会覆盖校对稿。`,
       actions: [{ label: '按当前图片重新识别并复制' }, { label: '仍用校对稿复制' }]
     })
     if (choice !== 0 && choice !== 1) return
-    if (choice === 0) {
-      source = pages.slice()
-      for (const number of stale) {
-        const i = number - firstPage
-        source[i] = await recognize(pages[i])
-        if (!source[i].text) throw new Error(`第 ${number} 页未识别到文字，未复制。`)
-      }
-    }
+    if (choice === 0) for (const i of stale) temporary.add(i)
   }
-  const parts = source.map(p => p.text.trim()).filter(Boolean)
-  if (!parts.length) throw new Error('没有可复制的文字。')
-  await Pasteboard.setString(parts.join('\n\n'))
+  let pending = pages.flatMap((p, i) => temporary.has(i) || (onRecognized && p.status === 'pending') ? [i] : [])
+  const empty = new Set(pages.flatMap((p, i) => onRecognized && p.status === 'empty' ? [i] : []))
+  while (pending.length || empty.size) {
+    const failed: number[] = []
+    for (const i of pending) {
+      // A failed temporary read must never fall back to the old corrected text.
+      parts[i] = ''
+      empty.delete(i)
+      let result: Page
+      try { result = await recognize(pages[i]) } catch { failed.push(i); continue }
+      parts[i] = result.text
+      if (!result.text) empty.add(i)
+      if (!temporary.has(i)) onRecognized?.(result, i)
+    }
+    if (!failed.length && !empty.size) break
+    const canSkip = parts.some(Boolean)
+    const choice = await Dialog.actionSheet({
+      title: failed.length ? '部分页面识别失败' : '部分页面未识别到文字',
+      message: [
+        failed.length ? `第 ${numbers(failed)} 页识别失败。` : '',
+        empty.size ? `第 ${numbers([...empty])} 页没有识别结果，请核对是否为空白页。` : ''
+      ].filter(Boolean).join('\n'),
+      actions: [{ label: '重新识别这些页' }, ...(canSkip ? [{ label: '跳过这些页并复制' }] : [])]
+    })
+    if (choice === 1 && canSkip) break
+    if (choice !== 0) return
+    pending = [...failed, ...empty].sort((a, b) => a - b)
+  }
+  if (!parts.some(Boolean)) throw new Error('没有可复制的文字。')
+  await Pasteboard.setString(parts.filter(Boolean).join('\n\n'))
 }
 
 export async function makePDF(pages: Page[]) {
