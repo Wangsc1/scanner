@@ -11,38 +11,40 @@ import type { Edits, Mode } from './editor'
 import type { Page } from './scan'
 
 const ink = { light: '#000000', dark: '#FFFFFF' } as const
-const accent = { light: '#006F63', dark: '#67E2C6' } as const
-const actionFill = { light: '#007567', dark: '#006E62' } as const
-const softFill = { light: '#DFF5EE', dark: '#143C36' } as const
-const canvas = { light: '#F2F2F7', dark: '#000000' } as const
-const card = { light: '#FFFFFF', dark: '#1C1C1E' } as const
-const tile = { light: '#F3F4F6', dark: '#2C2C2E' } as const
-const secondary = { light: '#575960', dark: '#C4C5CB' } as const
-const hairline = { light: 'rgba(60,60,67,0.10)', dark: 'rgba(255,255,255,0.11)' } as const
+const accent = { light: '#116B60', dark: '#80DFCB' } as const
+const actionFill = { light: '#18191C', dark: '#F6F7F9' } as const
+const inverse = { light: '#FFFFFF', dark: '#151619' } as const
+const softFill = { light: '#E1F2ED', dark: '#163B35' } as const
+const canvas = { light: '#F4F5F7', dark: '#090A0C' } as const
+const card = { light: '#FFFFFF', dark: '#1C1D21' } as const
+const tile = { light: '#ECEEF1', dark: '#2C2E34' } as const
+const secondary = { light: '#565C65', dark: '#B9BDC6' } as const
+const hairline = { light: 'rgba(24,28,34,0.12)', dark: 'rgba(255,255,255,0.14)' } as const
 const cardStroke = { shapeStyle: hairline, strokeStyle: { lineWidth: 0.5 } }
 const selectionStroke = { shapeStyle: accent, strokeStyle: { lineWidth: 1.5 } }
-const cardShadow = { color: 'rgba(0,0,0,0.045)', radius: 9, x: 0, y: 3 }
+const cardShadow = { color: 'rgba(12,18,30,0.07)', radius: 12, x: 0, y: 4 }
 
-const badge = (active = false) => <RoundedRectangle cornerRadius={8} fill={active ? softFill : tile} />
+const badge = (active = false) => <RoundedRectangle cornerRadius={10} fill={active ? softFill : tile} />
 
 function coverArt(dark: boolean) {
-  const beam = dark ? '#69F6CA' : '#009C82'
-  const trim = dark ? '#51CEB1' : '#078878'
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="720" height="492" viewBox="0 0 240 164">
-    <ellipse cx="120" cy="82" rx="103" ry="69" fill="${trim}" opacity="0.055"/>
-    <circle cx="120" cy="82" r="81" fill="${trim}" opacity="0.065"/>
-    <path d="M52 93h135M52 111h135M52 57h135M52 75h135M66 33v98M84 33v98M102 33v98M120 33v98M138 33v98M156 33v98M174 33v98" stroke="${trim}" stroke-width="0.7" opacity=".14"/>
-    <rect x="82" y="32" width="82" height="111" rx="10" fill="${trim}" opacity=".22" transform="rotate(10 123 88)"/>
-    <rect x="73" y="28" width="81" height="110" rx="10" fill="${dark ? '#369282' : '#9EDBCF'}" transform="rotate(-8 113 83)"/>
-    <path d="M90 24H139L161 46V126Q161 136 151 136H90Q79 136 79 125V35Q79 24 90 24Z" fill="#FBFFFE" stroke="#A2DDCF" stroke-width="1.2"/>
-    <path d="M139 24V38Q139 46 147 46H161" fill="#9EE1D1"/>
-    <path d="M94 46H120" stroke="#007567" stroke-width="6" stroke-linecap="round"/>
-    <path d="M94 61H144M94 72H130M94 105H145M94 116H122" stroke="#8CA9AA" stroke-width="4" stroke-linecap="round"/>
-    <path d="M78 20H66Q59 20 59 27V39M162 20H174Q181 20 181 27V39M59 122V134Q59 141 66 141H78M162 141H174Q181 141 181 134V122" fill="none" stroke="${trim}" stroke-linecap="round" stroke-width="4.5"/>
-    <rect x="49" y="81" width="142" height="15" rx="7.5" fill="#18E3A5" opacity=".2"/>
-    <path d="M52 88.5H188" stroke="${beam}" stroke-linecap="round" stroke-width="3.5"/>
-    <path d="M207 43Q208 53 218 54Q208 55 207 65Q206 55 196 54Q206 53 207 43M34 99Q35 106 42 107Q35 108 34 115Q33 108 26 107Q33 106 34 99" fill="${trim}"/>
-    <circle cx="31" cy="62" r="3" fill="${trim}" opacity=".45"/><circle cx="203" cy="112" r="3.5" fill="${trim}" opacity=".4"/>
+  const edge = dark ? '#E6EBF0' : '#212529'
+  const beam = dark ? '#60E2BF' : '#0D917A'
+  const back = dark ? '#363A40' : '#D8DDE2'
+  const dots = Array.from({ length: 11 }, (_, i) =>
+    `<path d="M16 ${16 + i * 16}H256" stroke="${edge}" stroke-opacity=".16" stroke-linecap="round" stroke-dasharray=".1 15.9" stroke-width="1.7"/>`).join('')
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="816" height="576" viewBox="0 0 272 192">
+    ${dots}
+    <rect x="80" y="27" width="116" height="147" rx="13" fill="${back}" transform="rotate(10 138 100)"/>
+    <rect x="77" y="21" width="114" height="148" rx="12" fill="${dark ? '#557971' : '#B8DFD5'}" transform="rotate(-10 134 95)"/>
+    <path d="M91 18H159L193 52V158Q193 170 181 170H91Q79 170 79 158V30Q79 18 91 18Z" fill="#FFFFFF" stroke="#D4D9DD" stroke-width="1.2"/>
+    <path d="M159 18V42Q159 52 169 52H193" fill="#DAE4E6"/>
+    <path d="M98 49H132" stroke="#23272C" stroke-width="7" stroke-linecap="round"/>
+    <path d="M98 69H174M98 82H153M98 122H174M98 135H143" stroke="#B2BBC3" stroke-width="4.2" stroke-linecap="round"/>
+    <path d="M75 26H61Q53 26 53 34V49M197 26H211Q219 26 219 34V49M53 143V158Q53 166 61 166H75M197 166H211Q219 166 219 158V143" fill="none" stroke="${edge}" stroke-linecap="round" stroke-width="3.5"/>
+    <path d="M79 87H193V105H79Z" fill="#47D8B3" opacity=".16"/>
+    <path d="M43 105H229" stroke="${beam}" stroke-linecap="round" stroke-width="3"/>
+    <circle cx="43" cy="105" r="4" fill="${beam}"/><circle cx="229" cy="105" r="4" fill="${beam}"/>
+    <circle cx="180" cy="149" r="17" fill="#116B60"/><path d="M172 149L178 155L188 143" fill="none" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
   </svg>`
 }
 const scannerMark = { light: coverArt(false), dark: coverArt(true) }
@@ -118,9 +120,13 @@ function TextRecognition({ pages, index, onChange }: {
     <Form tint={ink} navigationTitle="文字识别" navigationBarTitleDisplayMode="inline"
       toolbar={{ confirmationAction: <Button title="完成" tint={ink} foregroundStyle={ink} action={() => { if (!lock.current) dismiss() }} /> }}
       interactiveDismissDisabled={busy} scrollDismissesKeyboard="interactively">
-      <Section header={<HStack spacing={8}>
-        <Image systemName="doc.text" font={14} fontWeight="semibold" foregroundStyle={accent} frame={{ width: 26, height: 26 }} background={badge(true)} />
-        <Text font={13} fontWeight="semibold" foregroundStyle={secondary} monospacedDigit>{`${index + 1} / ${pages.length}`}</Text>
+      <Section header={<HStack spacing={7}>
+        <Image systemName="text.viewfinder" font={15} fontWeight="medium" foregroundStyle={ink} />
+        <Text font={13} fontWeight="semibold" foregroundStyle={ink} monospacedDigit>{`${index + 1} / ${pages.length}`}</Text>
+        <Spacer minLength={4} />
+        <Text font={12} fontWeight="medium" foregroundStyle={secondary} lineLimit={1}>
+          {page.status === 'edited' ? '已编辑' : page.status === 'empty' ? '未识别到文字' : page.status === 'ok' ? '已识别' : '待识别'}
+        </Text>
       </HStack>}>
         <TextField key={String(index)} title="本页文字" disabled={busy} value={page.text} axis="vertical" font="body" lineLimit={{ min: 10, max: 24 }}
           onChanged={(text: string) => {
@@ -129,13 +135,13 @@ function TextRecognition({ pages, index, onChange }: {
           }} />
         <HStack spacing={8} padding={{ vertical: 3 }}>
           {[
-            { title: '复制本页', icon: 'doc.on.doc', action: () => copyText([page], index + 1) },
-            { title: '复制全文', icon: 'doc.on.doc.fill', action: copyAll },
+            { title: '复制本页', icon: 'doc.on.doc', primary: true, action: () => copyText([page], index + 1) },
+            { title: '复制全文', icon: 'square.stack', action: copyAll },
             { title: '重新识别', icon: 'arrow.clockwise', action: retry }
           ].map(item => <Button key={item.title} buttonStyle="borderless" action={() => run(item.action)}>
-            <VStack spacing={4} foregroundStyle={accent} frame={{ minWidth: 0, maxWidth: 'infinity', minHeight: 52 }}
-              background={<RoundedRectangle cornerRadius={12} fill={softFill} />} contentShape={{ type: 'rect' }}>
-              <Image systemName={item.icon} font={15} fontWeight="medium" />
+            <VStack spacing={5} foregroundStyle={item.primary ? inverse : ink} frame={{ minWidth: 0, maxWidth: 'infinity', minHeight: 58 }}
+              background={<RoundedRectangle cornerRadius={16} fill={item.primary ? actionFill : tile} />} contentShape={{ type: 'rect' }}>
+              <Image systemName={item.icon} font={17} fontWeight="medium" />
               <Text font={12} fontWeight="medium" lineLimit={1} minScaleFactor={0.85}>{item.title}</Text>
             </VStack>
           </Button>)}
@@ -225,15 +231,8 @@ function hasStrength(mode?: Mode) {
   return mode === 'bright' || mode === 'sharp' || mode === 'shadow'
 }
 
-// Keep the full ring inside the tile, including at the scroll view's clipping edges.
 function filterBackground(selected: boolean) {
-  if (!selected) return <RoundedRectangle cornerRadius={12} fill={tile} stroke={cardStroke} />
-  const scale = Device.screen.scale || 1
-  const inset = Math.round(1.5 * scale) / scale
-  return <ZStack>
-    <RoundedRectangle cornerRadius={12} fill={accent} />
-    <RoundedRectangle cornerRadius={12 - inset} fill={softFill} padding={inset} />
-  </ZStack>
+  return <RoundedRectangle cornerRadius={14} fill={selected ? actionFill : 'clear'} />
 }
 
 type ChooseFilter = (mode: Mode, strength?: number) => Promise<boolean>
@@ -284,14 +283,15 @@ function FilterStrip({ page, choose }: { page: Page, choose: ChooseFilter }) {
   }, [page.id, base?.turns, base?.points, base?.strokes, strength])
 
   return <ScrollView axes="horizontal" scrollIndicator="hidden" frame={{ height: 62 }}>
-    <HStack spacing={8}>
-      {modes.map((mode, i) => <Button key={mode} buttonStyle="plain" action={() => choose(mode)}>
-        <VStack spacing={3} padding={{ vertical: 4 }} frame={{ width: 62, height: 58 }} contentShape={{ type: 'rect' }}
+    <HStack spacing={4}>
+      {modes.map((mode, i) => <Button key={mode} buttonStyle="plain" accessibilityLabel={filterTitles[mode]} action={() => choose(mode)}>
+        <VStack spacing={3} padding={{ vertical: 4 }} frame={{ width: 64, height: 60 }} contentShape={{ type: 'rect' }}
           background={filterBackground(selected === mode)}>
           {images[i] ? <ZStack frame={{ width: 54, height: 35 }}>
-            <Image image={images[i]!} resizable scaleToFit frame={orientedSize({ width: 54, height: 35 }, turns)} rotationEffect={turns * 90} />
-          </ZStack> : <Image systemName="photo" foregroundStyle={selected === mode ? accent : secondary} frame={{ height: 35 }} />}
-          <Text font={11} lineLimit={1} fontWeight={selected === mode ? 'bold' : 'medium'} foregroundStyle={selected === mode ? accent : secondary}>{filterTitles[mode]}</Text>
+            <Image image={images[i]!} resizable scaleToFit frame={orientedSize({ width: 54, height: 35 }, turns)} rotationEffect={turns * 90}
+              shadow={{ color: 'rgba(0,0,0,0.22)', radius: 1.5, x: 0, y: 1 }} />
+          </ZStack> : <Image systemName="photo" foregroundStyle={selected === mode ? inverse : secondary} frame={{ height: 35 }} />}
+          <Text font={11} lineLimit={1} fontWeight={selected === mode ? 'bold' : 'medium'} foregroundStyle={selected === mode ? inverse : secondary}>{filterTitles[mode]}</Text>
         </VStack>
       </Button>)}
     </HStack>
@@ -310,8 +310,8 @@ function ReviewGlass({ web, bar, fallback }: { web: WebViewController, bar: Revi
   const tool = (icon: string, title: string) => <VStack spacing={bar.compact ? 1 : 4}
     frame={{ width: bar.compact ? 54 : 64, height: bar.compact ? 45 : 60 }}
     foregroundStyle={ink} contentShape={{ type: 'rect' }}>
-    <Image systemName={icon} font={bar.compact ? 18 : 21} fontWeight="medium" />
-    <Text font={11} fontWeight="medium" lineLimit={1}>{title}</Text>
+    <Image systemName={icon} font={bar.compact ? 18 : 20} fontWeight="medium" />
+    <Text font={bar.compact ? 11 : 12} fontWeight="semibold" lineLimit={1}>{title}</Text>
   </VStack>
   // The overlay is already in the native safe area. Only the camera view extends underneath it.
   return <VStack spacing={0} tint={ink} onAppear={() => send('ready')}>
@@ -320,8 +320,8 @@ function ReviewGlass({ web, bar, fallback }: { web: WebViewController, bar: Revi
         <Image systemName={bar.adjusting ? 'xmark' : 'chevron.left'} font={21} fontWeight="medium" foregroundStyle={ink} frame={{ width: 30, height: 36 }} />
       </Button>
       <Spacer />
-      {bar.adjusting ? <Button buttonStyle="glassProminent" buttonBorderShape="circle" tint="#E5AE18" action={() => send('applyCorners')}>
-        <Image systemName="checkmark" font={21} fontWeight="semibold" foregroundStyle="white" frame={{ width: 30, height: 36 }} />
+      {bar.adjusting ? <Button buttonStyle="glassProminent" buttonBorderShape="circle" tint="#FFCC32" action={() => send('applyCorners')}>
+        <Image systemName="checkmark" font={21} fontWeight="semibold" foregroundStyle="#18191C" frame={{ width: 30, height: 36 }} />
       </Button> : <Button title="重拍" buttonStyle="glass" tint={ink} action={() => send('retake')} />}
     </HStack>
     <Spacer minLength={0} />
@@ -378,8 +378,8 @@ function CropSheet({ web, session }: { web: WebViewController, session: EditorSe
 }
 
 function imageAreaHeight(height: number, multiple: boolean) {
-  const controls = 62 + 0.5 + 46 + 2 * 7 + 2 * 8
-  const options = multiple ? 31 : 0
+  const controls = 62 + 0.5 + 46 + 2 * 5 + 2 * 7
+  const options = multiple ? 29 : 0
   const pageBar = 44 + 4
   const margins = 3 * 6
   return Math.max(200, Math.floor(height - margins - controls - options - pageBar))
@@ -413,15 +413,19 @@ function PageOrder({ pages, selected, onSave }: { pages: Page[], selected: strin
         cancellationAction: <Button action={() => dismiss()}><Image systemName="xmark" /></Button>,
         confirmationAction: <Button title="完成" action={save} />
       }}>
-      <LazyVGrid columns={[{ size: { type: 'flexible' } }]} spacing={8} padding={16}>
+      <LazyVGrid columns={[{ size: { type: 'flexible' } }]} spacing={10} padding={16}>
         <ReorderableForEach active={active} data={rows.value} onMove={move}
-          builder={(row: OrderRow) => <HStack key={row.id} spacing={12} padding={12}
-            background={<RoundedRectangle cornerRadius={16} fill={card} stroke={row.id === selected ? selectionStroke : cardStroke} />}>
-            <Image systemName="doc.text" font={15} fontWeight="medium" frame={{ width: 30, height: 30 }}
+          builder={(row: OrderRow) => <HStack key={row.id} spacing={12} padding={{ horizontal: 14, vertical: 12 }}
+            background={<RoundedRectangle cornerRadius={19} fill={card} stroke={row.id === selected ? selectionStroke : cardStroke} />}>
+            <Image systemName={row.id === selected ? 'doc.text.fill' : 'doc.text'} font={18} fontWeight="medium" frame={{ width: 38, height: 38 }}
               foregroundStyle={row.id === selected ? accent : secondary} background={badge(row.id === selected)} />
-            <Text font={15} fontWeight={row.id === selected ? 'semibold' : 'medium'} monospacedDigit>{`第 ${row.initial + 1} 页`}</Text>
-            <Spacer />
-            <Image systemName="line.3.horizontal" foregroundStyle="secondary" />
+            <VStack alignment="leading" spacing={4}>
+              <Text font={16} fontWeight="semibold" foregroundStyle={ink} monospacedDigit>{`第 ${row.initial + 1} 页`}</Text>
+              <Text font={12} foregroundStyle={secondary} lineLimit={1}>{filterTitles[pages[row.initial].edits?.mode ?? 'color']}</Text>
+            </VStack>
+            <Spacer minLength={4} />
+            {row.id === selected ? <Text font={12} foregroundStyle={accent} fontWeight="semibold">当前页</Text> : null}
+            <Image systemName="line.3.horizontal" foregroundStyle={secondary} font={16} />
           </HStack>} />
       </LazyVGrid>
     </ScrollView>
@@ -474,12 +478,12 @@ function Scanner() {
     setComparing((tap ? !held.wasOn : held.wasOn) ? held.id : null)
   }
 
-  const pageActionFrame = { width: 70, height: 44 }
-  const pageIconFrame = { width: 32, height: 32 }
+  const pageActionFrame = { width: 48, height: 44 }
+  const pageIconFrame = { width: 34, height: 34 }
   const compareLabel = page ? <Image systemName="rectangle.lefthalf.filled" font={16} frame={pageIconFrame}
     accessibilityLabel={!page.comparison ? '原图' : comparing === page.id ? '返回编辑效果' : '对比原图'}
-    background={<Circle fill={comparing === page.id ? actionFill : tile} />}
-    foregroundStyle={comparing === page.id ? 'white' : page.comparison ? 'primary' : 'secondary'} /> : null
+    background={<Circle fill={comparing === page.id ? actionFill : card} stroke={cardStroke} />}
+    foregroundStyle={comparing === page.id ? inverse : page.comparison ? 'primary' : 'secondary'} /> : null
 
   const [allPages, setAllPages] = useState(false)
   const viewer = useMainImage(page, comparing === page?.id)
@@ -736,51 +740,47 @@ function Scanner() {
     })
   }
 
-  function content(previewHeight: number, width: number) {
-    const inset = page ? 9 : 14
+  function content(previewHeight: number, width: number, availableHeight: number) {
+    const inset = page ? 9 : 24
     const barWidth = Math.max(0, width - inset * 2)
+    const artWidth = Math.min(barWidth, Math.max(136, Math.min(272, availableHeight * 0.44)))
     const centerWidth = Math.max(0, barWidth - pageActionFrame.width * 2)
     const adjusting = hasStrength(page?.edits?.mode) || page?.edits?.mode === 'erase'
     const navHeight = adjusting && count > 1 ? 24 : 36
     const navigation = <HStack spacing={3}>
       {count > 1 ? <Button buttonStyle="plain" disabled={index === 0} action={() => select(pages[index - 1]?.id)}>
-        <Image systemName="arrowtriangle.left.fill" font={11} foregroundStyle={accent} frame={{ width: 40, height: navHeight }} />
+        <Image systemName="arrowtriangle.left.fill" font={10} foregroundStyle={ink} frame={{ width: 36, height: navHeight }} />
       </Button> : null}
-      <Text font={14} fontWeight="semibold" foregroundStyle={secondary} monospacedDigit lineLimit={1} minScaleFactor={0.75} frame={{ minWidth: adjusting && count === 1 ? 34 : 52, minHeight: navHeight }}
+      <Text font={14} fontWeight="semibold" foregroundStyle={ink} monospacedDigit lineLimit={1} minScaleFactor={0.75} frame={{ minWidth: adjusting && count === 1 ? 34 : 52, minHeight: navHeight }}
         contentShape={{ type: 'rect' }} onLongPressGesture={count > 1 ? () => run(orderPages) : undefined}>{`${index + 1} / ${count}`}</Text>
       {count > 1 ? <Button buttonStyle="plain" disabled={index === count - 1} action={() => select(pages[index + 1]?.id)}>
-        <Image systemName="arrowtriangle.right.fill" font={11} foregroundStyle={accent} frame={{ width: 40, height: navHeight }} />
+        <Image systemName="arrowtriangle.right.fill" font={10} foregroundStyle={ink} frame={{ width: 36, height: navHeight }} />
       </Button> : null}
     </HStack>
     return (
-      <VStack padding={{ horizontal: inset, top: page ? 6 : Math.max(16, Math.min(128, (Device.screen.height - 480) * 0.28)), bottom: page ? 6 : 18 }} spacing={page ? 6 : 12}>
-        {!page ? <VStack padding={20} spacing={24} background={<RoundedRectangle cornerRadius={22} fill={card} stroke={cardStroke} shadow={cardShadow} />}>
-          <VStack spacing={16} padding={{ top: 12, bottom: 2 }} frame={{ maxWidth: 'infinity' }}>
-            <SVG code={scannerMark} resizable frame={{ width: 240, height: 164 }} />
-            <Text font={22} fontWeight="bold" foregroundStyle={ink}>扫描纸质文件</Text>
+      <VStack padding={{ horizontal: inset, top: page ? 6 : 18, bottom: page ? 6 : 18 }} spacing={page ? 6 : 12}>
+        {!page ? <VStack spacing={0} frame={{ maxWidth: 'infinity', height: Math.max(availableHeight - 36, Math.ceil(artWidth * 192 / 272) + 218) }}>
+          <Spacer minLength={8} />
+          <VStack spacing={20}>
+            <SVG code={scannerMark} resizable frame={{ width: artWidth, height: artWidth * 192 / 272 }} />
+            <Text font={26} fontWeight="bold" foregroundStyle={ink}>扫描纸质文件</Text>
           </VStack>
-          <VStack frame={{ height: 46 }}>
-            <GeometryReader>{({ size }: { size: Size }) => {
-              const width = Math.max(0, (size.width - 10) / 2)
-              const compact = width < 140
-              const frame = { width, height: 46, alignment: 'center' as const }
-              return <HStack spacing={10}>
-                <Button buttonStyle="plain" frame={frame} action={() => run(() => add('camera'))}>
-                  <HStack spacing={6} frame={frame} contentShape={{ type: 'rect' }}
-                    foregroundStyle="white" background={<RoundedRectangle cornerRadius={15} fill={actionFill} />}>
-                    <Image systemName="camera" font={compact ? 14 : 16} fontWeight="semibold" frame={{ width: compact ? 19 : 22 }} />
-                    <Text font={compact ? 15 : 16} fontWeight="semibold" lineLimit={1}>拍照扫描</Text>
-                  </HStack>
-                </Button>
-                <Button buttonStyle="plain" frame={frame} action={() => run(() => add('album'))}>
-                  <HStack spacing={6} frame={frame} contentShape={{ type: 'rect' }}
-                    foregroundStyle={accent} background={<RoundedRectangle cornerRadius={15} fill={softFill} />}>
-                    <Image systemName="photo.on.rectangle" font={compact ? 14 : 16} fontWeight="semibold" frame={{ width: compact ? 19 : 22 }} />
-                    <Text font={compact ? 15 : 16} fontWeight="semibold" lineLimit={1}>导入图片</Text>
-                  </HStack>
-                </Button>
+          <Spacer minLength={30} />
+          <VStack spacing={12} frame={{ width: Math.min(380, barWidth) }}>
+            <Button buttonStyle="plain" action={() => run(() => add('camera'))}>
+              <HStack spacing={10} frame={{ maxWidth: 'infinity', height: 56 }} contentShape={{ type: 'rect' }}
+                foregroundStyle={inverse} background={<RoundedRectangle cornerRadius={28} fill={actionFill} shadow={cardShadow} />}>
+                <Image systemName="camera.fill" font={19} fontWeight="medium" frame={{ width: 24 }} />
+                <Text font={17} fontWeight="semibold" lineLimit={1}>拍照扫描</Text>
               </HStack>
-            }}</GeometryReader>
+            </Button>
+            <Button buttonStyle="plain" action={() => run(() => add('album'))}>
+              <HStack spacing={10} frame={{ maxWidth: 'infinity', height: 56 }} contentShape={{ type: 'rect' }}
+                foregroundStyle={ink} background={<RoundedRectangle cornerRadius={28} fill={card} stroke={cardStroke} />}>
+                <Image systemName="photo.on.rectangle" font={19} fontWeight="medium" frame={{ width: 24 }} />
+                <Text font={17} fontWeight="semibold" lineLimit={1}>导入图片</Text>
+              </HStack>
+            </Button>
           </VStack>
         </VStack> : null}
         {page ? <VStack spacing={4}>
@@ -823,7 +823,7 @@ function Scanner() {
             <Button buttonStyle="plain" action={() => run(() => removePage(page.id))}>
               <VStack frame={{ ...pageActionFrame, alignment: 'leading' }} contentShape={{ type: 'rect' }}>
                 <Image systemName="trash" font={16} frame={pageIconFrame} foregroundStyle="primary"
-                  accessibilityLabel="删除当前页" background={<Circle fill={tile} />} />
+                  accessibilityLabel="删除当前页" background={<Circle fill={card} stroke={cardStroke} />} />
               </VStack>
             </Button>
             <HStack spacing={8} frame={{ width: centerWidth, height: pageActionFrame.height }}>
@@ -832,7 +832,7 @@ function Scanner() {
                 ? <Button buttonStyle="plain" action={() => run(() => startCrop(true))}>
                   <VStack frame={pageActionFrame} contentShape={{ type: 'rect' }}>
                     <Image systemName="eraser" font={17} frame={pageIconFrame} foregroundStyle="primary"
-                      accessibilityLabel="手动擦除" background={<Circle fill={tile} />} />
+                      accessibilityLabel="手动擦除" background={<Circle fill={card} stroke={cardStroke} />} />
                   </VStack>
                 </Button>
                 : adjusting ? <FilterStrength key={`${page.id}:${page.edits?.mode}`} page={page} choose={filter} busy={busy} /> : null}
@@ -845,7 +845,7 @@ function Scanner() {
             }}><VStack frame={{ ...pageActionFrame, alignment: 'trailing' }} contentShape={{ type: 'rect' }}>{compareLabel}</VStack></Button>}
           </HStack>
         </VStack> : null}
-        {page ? <VStack spacing={7} padding={{ horizontal: 10, vertical: 8 }} background={<RoundedRectangle cornerRadius={18} fill={card} stroke={cardStroke} shadow={cardShadow} />}>
+        {page ? <VStack spacing={5} padding={{ horizontal: 10, vertical: 7 }} background={<RoundedRectangle cornerRadius={24} fill={card} stroke={cardStroke} shadow={cardShadow} />}>
           {count > 1 ? <HStack spacing={4}>
             {adjusting ? navigation : null}
             <Spacer minLength={0} />
@@ -861,35 +861,35 @@ function Scanner() {
           <VStack frame={{ height: 46 }}>
             <GeometryReader>{({ size }: { size: Size }) => {
               const frame = { width: Math.max(0, size.width / 5), height: 46, alignment: 'center' as const }
-              const toolIcon = (name: string) => <Image systemName={name} foregroundStyle={ink} font={17} fontWeight="medium"
-                frame={{ width: 36, height: 27 }} />
+              const toolIcon = (name: string) => <Image systemName={name} foregroundStyle={ink} font={18} fontWeight="medium"
+                frame={{ width: 32, height: 24 }} />
               const toolFont = 11
               return <HStack spacing={0} tint={ink}>
                 <Menu frame={frame} tint={ink} foregroundStyle={ink} label={<VStack spacing={3} frame={frame} foregroundStyle={ink} contentShape={{ type: 'rect' }}>
                   {toolIcon('photo.on.rectangle')}
-                  <Text font={toolFont} fontWeight="medium" lineLimit={1} minScaleFactor={0.86}>继续导入</Text>
+                  <Text font={toolFont} fontWeight="semibold" lineLimit={1} minScaleFactor={0.86}>继续导入</Text>
                 </VStack>}>
                   <Button title="继续拍照" tint={ink} foregroundStyle={ink} systemImage="camera" action={() => run(() => add('camera'))} />
                   <Button title="导入图片" tint={ink} foregroundStyle={ink} systemImage="photo.on.rectangle" action={() => run(() => add('album'))} />
                 </Menu>
                 <Button buttonStyle="plain" frame={frame} action={rotate}>
                   <VStack spacing={3} frame={frame} contentShape={{ type: 'rect' }}>
-                    {toolIcon('rotate.right')}<Text font={toolFont} fontWeight="medium" lineLimit={1} minScaleFactor={0.86}>旋转 90°</Text>
+                    {toolIcon('rotate.right')}<Text font={toolFont} fontWeight="semibold" lineLimit={1} minScaleFactor={0.86}>旋转 90°</Text>
                   </VStack>
                 </Button>
                 <Button buttonStyle="plain" frame={frame} action={() => run(startCrop)}>
                   <VStack spacing={3} frame={frame} contentShape={{ type: 'rect' }}>
-                    {toolIcon('crop')}<Text font={toolFont} fontWeight="medium" lineLimit={1} minScaleFactor={0.86}>四角校正</Text>
+                    {toolIcon('crop')}<Text font={toolFont} fontWeight="semibold" lineLimit={1} minScaleFactor={0.86}>四角校正</Text>
                   </VStack>
                 </Button>
                 <Button buttonStyle="plain" frame={frame} disabled={!page.edits} action={() => run(() => apply())}>
                   <VStack spacing={3} frame={frame} contentShape={{ type: 'rect' }}>
-                    {toolIcon('arrow.uturn.backward')}<Text font={toolFont} fontWeight="medium" lineLimit={1} minScaleFactor={0.86}>还原原图</Text>
+                    {toolIcon('arrow.uturn.backward')}<Text font={toolFont} fontWeight="semibold" lineLimit={1} minScaleFactor={0.86}>还原原图</Text>
                   </VStack>
                 </Button>
                 <Button buttonStyle="plain" frame={frame} action={() => run(showText)}>
                   <VStack spacing={3} frame={frame} contentShape={{ type: 'rect' }}>
-                    {toolIcon('text.viewfinder')}<Text font={toolFont} fontWeight="medium" lineLimit={1} minScaleFactor={0.86}>文字识别</Text>
+                    {toolIcon('text.viewfinder')}<Text font={toolFont} fontWeight="semibold" lineLimit={1} minScaleFactor={0.86}>文字识别</Text>
                   </VStack>
                 </Button>
               </HStack>
@@ -907,7 +907,7 @@ function Scanner() {
         ...(page ? { primaryAction: <Button tint={ink} action={() => run(() => exportPDF(store.value, 'share'))}><Image foregroundStyle={ink} systemName="square.and.arrow.up" /></Button> } : {})
       }} background={canvas} tint={ink}>
       {({ size }: { size: Size }) => <ScrollView>
-        {content(imageAreaHeight(size.height, count > 1), size.width)}
+        {content(imageAreaHeight(size.height, count > 1), size.width, size.height)}
       </ScrollView>}
     </GeometryReader>
   </NavigationStack>
