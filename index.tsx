@@ -26,6 +26,17 @@ const cardShadow = { color: 'rgba(12,18,30,0.07)', radius: 12, x: 0, y: 4 }
 
 const badge = (active = false) => <RoundedRectangle cornerRadius={10} fill={active ? softFill : tile} />
 
+const bottomEdge = { regions: 'container', edges: 'bottom' } as const
+
+function pageSurface() {
+  const bars: ['navigationBar'] = ['navigationBar']
+  return {
+    background: <Rectangle fill={canvas} ignoresSafeArea={{ regions: 'container', edges: 'vertical' }} />,
+    toolbarBackground: { style: canvas, bars },
+    toolbarBackgroundVisibility: { visibility: 'visible' as const, bars }
+  }
+}
+
 function coverArt(dark: boolean) {
   const edge = dark ? '#E6EBF0' : '#212529'
   const beam = dark ? '#60E2BF' : '#0D917A'
@@ -117,7 +128,7 @@ function TextRecognition({ pages, index, onChange }: {
   }
 
   return <NavigationStack tint={ink}>
-    <Form tint={ink} navigationTitle="文字识别" navigationBarTitleDisplayMode="inline"
+    <Form {...pageSurface()} scrollContentBackground="hidden" ignoresSafeArea={bottomEdge} tint={ink} navigationTitle="文字识别" navigationBarTitleDisplayMode="inline"
       toolbar={{ confirmationAction: <Button title="完成" tint={ink} foregroundStyle={ink} action={() => { if (!lock.current) dismiss() }} /> }}
       interactiveDismissDisabled={busy} scrollDismissesKeyboard="interactively">
       <Section header={<HStack spacing={7}>
@@ -334,7 +345,6 @@ function ReviewGlass({ web, bar, fallback }: { web: WebViewController, bar: Revi
       <Button buttonStyle="plain" action={() => send('rotate')}>{tool('rotate.left', '旋转')}</Button>
       <Button buttonStyle="plain" action={() => send('remove')}>{tool('trash', '删除')}</Button>
     </HStack> : null}
-    <Spacer minLength={0} frame={{ height: bar.compact ? 4 : 8 }} />
   </VStack>
 }
 
@@ -345,7 +355,7 @@ function Viewfinder({ web, mount }: { web: WebViewController, mount: MountFinder
   useEffect(() => { mount(() => dismiss(), nativeGlass ? setBar : undefined) }, [])
   return <WebView controller={web} ignoresSafeArea interactiveDismissDisabled={true}
     overlay={bar ? <ReviewGlass web={web} bar={bar} fallback={() => setBar(null)} /> : undefined}
-    frame={{ maxWidth: 'infinity', maxHeight: 'infinity' }} background="black" />
+    frame={{ maxWidth: 'infinity', maxHeight: 'infinity' }} background={canvas} />
 }
 
 type EditorSession = { erase: boolean, edits?: Edits, close?: (edits?: Edits) => void }
@@ -367,7 +377,7 @@ function CropSheet({ web, session }: { web: WebViewController, session: EditorSe
     session.close?.(edits)
   }
   return <NavigationStack tint={ink}>
-    <VStack navigationTitle={session.erase ? '手动擦除' : '四角校正'} navigationBarTitleDisplayMode="inline"
+    <VStack {...pageSurface()} ignoresSafeArea={bottomEdge} navigationTitle={session.erase ? '手动擦除' : '四角校正'} navigationBarTitleDisplayMode="inline"
       toolbar={{
         cancellationAction: <Button tint={ink} action={() => { if (!busy) session.close?.() }}><Image systemName="xmark" foregroundStyle={ink} /></Button>,
         ...(!session.erase ? { confirmationAction: <Button title="完成" tint={ink} foregroundStyle={ink} action={() => run(finish)} /> } : {})
@@ -381,7 +391,7 @@ function imageAreaHeight(height: number, multiple: boolean) {
   const controls = 62 + 0.5 + 46 + 2 * 5 + 2 * 7
   const options = multiple ? 29 : 0
   const pageBar = 44 + 4
-  const margins = 3 * 6
+  const margins = 2 * 6
   return Math.max(200, Math.floor(height - margins - controls - options - pageBar))
 }
 
@@ -408,12 +418,12 @@ function PageOrder({ pages, selected, onSave }: { pages: Page[], selected: strin
   }
 
   return <NavigationStack tint={ink}>
-    <ScrollView navigationTitle="调整顺序" navigationBarTitleDisplayMode="inline" background={canvas}
+    <ScrollView {...pageSurface()} ignoresSafeArea={bottomEdge} navigationTitle="调整顺序" navigationBarTitleDisplayMode="inline"
       toolbar={{
         cancellationAction: <Button action={() => dismiss()}><Image systemName="xmark" /></Button>,
         confirmationAction: <Button title="完成" action={save} />
       }}>
-      <LazyVGrid columns={[{ size: { type: 'flexible' } }]} spacing={10} padding={16}>
+      <LazyVGrid columns={[{ size: { type: 'flexible' } }]} spacing={10} padding={{ horizontal: 16, top: 16 }}>
         <ReorderableForEach active={active} data={rows.value} onMove={move}
           builder={(row: OrderRow) => <HStack key={row.id} spacing={12} padding={{ horizontal: 14, vertical: 12 }}
             background={<RoundedRectangle cornerRadius={19} fill={card} stroke={row.id === selected ? selectionStroke : cardStroke} />}>
@@ -743,6 +753,7 @@ function Scanner() {
   function content(previewHeight: number, width: number, availableHeight: number) {
     const inset = page ? 9 : 24
     const barWidth = Math.max(0, width - inset * 2)
+    const entryFrame = { width: Math.min(380, barWidth), height: 56, alignment: 'center' as const }
     const artWidth = Math.min(barWidth, Math.max(136, Math.min(272, availableHeight * 0.44)))
     const centerWidth = Math.max(0, barWidth - pageActionFrame.width * 2)
     const adjusting = hasStrength(page?.edits?.mode) || page?.edits?.mode === 'erase'
@@ -758,24 +769,24 @@ function Scanner() {
       </Button> : null}
     </HStack>
     return (
-      <VStack padding={{ horizontal: inset, top: page ? 6 : 18, bottom: page ? 6 : 18 }} spacing={page ? 6 : 12}>
-        {!page ? <VStack spacing={0} frame={{ maxWidth: 'infinity', height: Math.max(availableHeight - 36, Math.ceil(artWidth * 192 / 272) + 218) }}>
+      <VStack padding={{ horizontal: inset, top: page ? 6 : 18 }} spacing={page ? 6 : 12}>
+        {!page ? <VStack spacing={0} frame={{ maxWidth: 'infinity', height: Math.max(availableHeight - 18, Math.ceil(artWidth * 192 / 272) + 218) }}>
           <Spacer minLength={8} />
           <VStack spacing={20}>
             <SVG code={scannerMark} resizable frame={{ width: artWidth, height: artWidth * 192 / 272 }} />
             <Text font={26} fontWeight="bold" foregroundStyle={ink}>扫描纸质文件</Text>
           </VStack>
           <Spacer minLength={30} />
-          <VStack spacing={12} frame={{ width: Math.min(380, barWidth) }}>
-            <Button buttonStyle="plain" action={() => run(() => add('camera'))}>
-              <HStack spacing={10} frame={{ maxWidth: 'infinity', height: 56 }} contentShape={{ type: 'rect' }}
+          <VStack spacing={12} frame={{ width: entryFrame.width }}>
+            <Button buttonStyle="plain" frame={entryFrame} action={() => run(() => add('camera'))}>
+              <HStack spacing={10} frame={entryFrame} contentShape={{ type: 'rect' }}
                 foregroundStyle={inverse} background={<RoundedRectangle cornerRadius={28} fill={actionFill} shadow={cardShadow} />}>
                 <Image systemName="camera.fill" font={19} fontWeight="medium" frame={{ width: 24 }} />
                 <Text font={17} fontWeight="semibold" lineLimit={1}>拍照扫描</Text>
               </HStack>
             </Button>
-            <Button buttonStyle="plain" action={() => run(() => add('album'))}>
-              <HStack spacing={10} frame={{ maxWidth: 'infinity', height: 56 }} contentShape={{ type: 'rect' }}
+            <Button buttonStyle="plain" frame={entryFrame} action={() => run(() => add('album'))}>
+              <HStack spacing={10} frame={entryFrame} contentShape={{ type: 'rect' }}
                 foregroundStyle={ink} background={<RoundedRectangle cornerRadius={28} fill={card} stroke={cardStroke} />}>
                 <Image systemName="photo.on.rectangle" font={19} fontWeight="medium" frame={{ width: 24 }} />
                 <Text font={17} fontWeight="semibold" lineLimit={1}>导入图片</Text>
@@ -901,12 +912,12 @@ function Scanner() {
   }
 
   return <NavigationStack tint={ink}>
-    <GeometryReader navigationTitle="scanner" navigationBarTitleDisplayMode="inline"
+    <GeometryReader {...pageSurface()} navigationTitle="scanner" navigationBarTitleDisplayMode="inline"
       toolbar={{
         cancellationAction: <Button tint={ink} action={close}><Image foregroundStyle={ink} systemName="xmark" /></Button>,
         ...(page ? { primaryAction: <Button tint={ink} action={() => run(() => exportPDF(store.value, 'share'))}><Image foregroundStyle={ink} systemName="square.and.arrow.up" /></Button> } : {})
-      }} background={canvas} tint={ink}>
-      {({ size }: { size: Size }) => <ScrollView>
+      }} tint={ink}>
+      {({ size }: { size: Size }) => <ScrollView ignoresSafeArea={bottomEdge}>
         {content(imageAreaHeight(size.height, count > 1), size.width, size.height)}
       </ScrollView>}
     </GeometryReader>
