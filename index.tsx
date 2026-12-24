@@ -3,12 +3,15 @@ import {
   LazyVGrid, LazyHStack, Rectangle, ReorderableForEach, RoundedRectangle, ScrollView, Slider, Spacer, SVG, Text, TextField,
   VStack, WebView, ZStack, modifiers, useEffect, useObservable, useRef, useState
 } from 'scripting'
-import { applyEdit, clearDisplayCache, copyText, displayTurns, exportPDF, pageBytes, picture, preparePage, prepareShot, recognize, rotatePage, sessionBudget } from './scan'
+import {
+  applyEdit, clearDisplayCache, copyText, displayTurns, exportPDF, hasLineOCR, pageBytes, picture, preparePage, prepareShot,
+  recognize, recognizeRegion, rotatePage, searchableLayer, sessionBudget, textGuides, type Page, type Region
+} from './scan'
 import { cameraLooks, captureDocuments, defaultScanMode, disposeCamera, type MountFinder, type ReviewBar } from './camera'
 import { detectStill } from './detect'
 import { closeRenderer, editorHTML, filterTitles, modes, modified, renderImages } from './editor'
 import type { Edits, Mode } from './editor'
-import type { Page } from './scan'
+import { regionHTML } from './region'
 
 const ink = { light: '#000000', dark: '#FFFFFF' } as const
 const accent = { light: '#116B60', dark: '#80DFCB' } as const
@@ -256,6 +259,7 @@ function FilterStrength({ page, choose, busy }: { page: Page, choose: ChooseFilt
 function FilterStrip({ page, choose }: { page: Page, choose: ChooseFilter }) {
   const [images, setImages] = useState<(UIImage | null)[]>([])
   const selected = page.edits?.mode ?? 'color'
+  const title = (mode: Mode) => mode === 'hd' && selected === mode && page.edits?.textQuads?.length ? '辅助高清' : filterTitles[mode]
   const base = page.rotationBase ?? page.edits
   const turns = displayTurns(page)
   const strength = base?.strength ?? 0.65
@@ -279,14 +283,14 @@ function FilterStrip({ page, choose }: { page: Page, choose: ChooseFilter }) {
 
   return <ScrollView axes="horizontal" scrollIndicator="hidden" frame={{ height: 62 }}>
     <HStack spacing={4}>
-      {modes.map((mode, i) => <Button key={mode} buttonStyle="plain" accessibilityLabel={filterTitles[mode]} action={() => choose(mode)}>
+      {modes.map((mode, i) => <Button key={mode} buttonStyle="plain" accessibilityLabel={title(mode)} action={() => choose(mode)}>
         <VStack spacing={3} padding={{ vertical: 4 }} frame={{ width: 64, height: 60 }} contentShape={{ type: 'rect' }}
           background={filterBackground(selected === mode)}>
           {images[i] ? <ZStack frame={{ width: 54, height: 35 }}>
             <Image image={images[i]!} resizable scaleToFit frame={orientedSize({ width: 54, height: 35 }, turns)} rotationEffect={turns * 90}
               shadow={{ color: 'rgba(0,0,0,0.22)', radius: 1.5, x: 0, y: 1 }} />
           </ZStack> : <Image systemName="photo" foregroundStyle={selected === mode ? inverse : secondary} frame={{ height: 35 }} />}
-          <Text font={11} lineLimit={1} fontWeight={selected === mode ? 'bold' : 'medium'} foregroundStyle={selected === mode ? inverse : secondary}>{filterTitles[mode]}</Text>
+          <Text font={11} lineLimit={1} fontWeight={selected === mode ? 'bold' : 'medium'} foregroundStyle={selected === mode ? inverse : secondary}>{title(mode)}</Text>
         </VStack>
       </Button>)}
     </HStack>
@@ -340,6 +344,38 @@ function Viewfinder({ web, mount }: { web: WebViewController, mount: MountFinder
   return <WebView controller={web} ignoresSafeArea interactiveDismissDisabled={true}
     overlay={bar ? <ReviewGlass web={web} bar={bar} fallback={() => setBar(null)} /> : undefined}
     frame={{ maxWidth: 'infinity', maxHeight: 'infinity' }} background={canvas} />
+}
+
+function RegionSheet({ web, page }: { web: WebViewController, page: Page }) {
+  const dismiss = Navigation.useDismiss()
+  const { busy, lock, run } = useOperation()
+  const [text, setText] = useState<string | null>(null)
+  async function read() {
+    const region = await web.evaluateJavaScript<Region | null>('return window.selectedRegion()')
+    if (!region) throw new Error('请先在图片上拖动，框住需要识别的文字。')
+    setText(await recognizeRegion(page, region))
+  }
+  async function copy() {
+    if (!text?.trim()) return
+    await Pasteboard.setString(text)
+    dismiss()
+  }
+  return <NavigationStack tint={ink}>
+    <VStack {...pageSurface()} ignoresSafeArea={bottomEdge} navigationTitle={busy ? '处理中…' : '框选识别'} navigationBarTitleDisplayMode="inline"
+      toolbar={{
+        cancellationAction: <Button tint={ink} action={() => { if (!lock.current) dismiss() }}><Image systemName="xmark" foregroundStyle={ink} /></Button>,
+        confirmationAction: <Button title={text === null ? '识别' : '复制'} tint={ink} disabled={busy || (text !== null && !text.trim())}
+          action={() => run(text === null ? read : copy)} />
+      }} interactiveDismissDisabled={true}>
+      {text === null ? <WebView controller={web} disabled={busy} frame={{ maxWidth: 'infinity', maxHeight: 'infinity' }} /> :
+        <Form scrollContentBackground="hidden" scrollDismissesKeyboard="interactively">
+          <Section>
+            <TextField title="选区文字" value={text} onChanged={setText} disabled={busy} axis="vertical" font="body" lineLimit={{ min: 6, max: 24 }} />
+            <Button title="重新框选" tint={ink} disabled={busy} action={() => setText(null)} />
+          </Section>
+        </Form>}
+    </VStack>
+  </NavigationStack>
 }
 
 type EditorSession = { erase: boolean, edits?: Edits, close?: (edits?: Edits) => void }
@@ -623,6 +659,15 @@ function Scanner() {
     setPages(next)
   }
 
+  async function selectRegion() {
+    endComparison()
+    const web = new WebViewController({ ephemeral: true, settings: { isScrollEnabled: false, bounces: false } })
+    try {
+      if (!await web.loadHTML(regionHTML(page.result.toBase64String(), displayTurns(page)))) throw new Error('无法打开框选页面。')
+      await Navigation.present({ element: <RegionSheet web={web} page={page} />, modalPresentationStyle: 'fullScreen', swipeBackBehavior: 'disabled' })
+    } finally { web.dispose() }
+  }
+
   async function showText() {
     if (page.status === 'pending') {
       try { update(await recognize(page)) } catch {
@@ -667,6 +712,17 @@ function Scanner() {
     const next = await processed(page, edits)
     checkBudget(pages.map(item => item.id === next.id ? next : item))
     update(next)
+  }
+
+  const [assisting, setAssisting] = useState(false)
+  async function assistText() {
+    setAssisting(true)
+    try {
+      const edits = modified(page.edits, 'hd')
+      if (edits.textQuads?.length && page.edits?.mode === 'hd') delete edits.textQuads
+      else edits.textQuads = edits.textQuads ?? await textGuides(page)
+      await apply(edits)
+    } finally { setAssisting(false) }
   }
 
   async function filter(mode: Mode, strength = page.edits?.strength ?? 0.65) {
@@ -729,6 +785,18 @@ function Scanner() {
         Math.hypot(x - previous.points[i][0], y - previous.points[i][1]) < 1e-7)) return
     }
     await apply(erase ? result.edits : { ...result.edits, crop: 'manual' })
+  }
+
+  const [reading, setReading] = useState(0)
+  const cancelled = useRef(false)
+  async function shareSearchable() {
+    const list = store.value
+    cancelled.current = false
+    let layer
+    try {
+      layer = await searchableLayer(list, setReading, () => cancelled.current)
+    } finally { setReading(0) }
+    if (layer && !cancelled.current) await exportPDF(list, 'share', layer)
   }
 
   async function close() {
@@ -866,6 +934,9 @@ function Scanner() {
               const toolIcon = (name: string) => <Image systemName={name} foregroundStyle={ink} font={18} fontWeight="medium"
                 frame={{ width: 32, height: 24 }} />
               const toolFont = 11
+              const textLabel = <VStack spacing={3} frame={frame} foregroundStyle={ink} contentShape={{ type: 'rect' }}>
+                {toolIcon('text.viewfinder')}<Text font={toolFont} fontWeight="semibold" lineLimit={1} minScaleFactor={0.86}>文字识别</Text>
+              </VStack>
               return <HStack spacing={0} tint={ink}>
                 <Menu frame={frame} tint={ink} foregroundStyle={ink} label={<VStack spacing={3} frame={frame} foregroundStyle={ink} contentShape={{ type: 'rect' }}>
                   {toolIcon('photo.on.rectangle')}
@@ -889,11 +960,12 @@ function Scanner() {
                     {toolIcon('arrow.uturn.backward')}<Text font={toolFont} fontWeight="semibold" lineLimit={1} minScaleFactor={0.86}>还原原图</Text>
                   </VStack>
                 </Button>
-                <Button buttonStyle="plain" frame={frame} action={() => run(showText)}>
-                  <VStack spacing={3} frame={frame} contentShape={{ type: 'rect' }}>
-                    {toolIcon('text.viewfinder')}<Text font={toolFont} fontWeight="semibold" lineLimit={1} minScaleFactor={0.86}>文字识别</Text>
-                  </VStack>
-                </Button>
+                {hasLineOCR ? <Menu frame={frame} tint={ink} label={textLabel}>
+                  <Button title="整页识别与校对" systemImage="text.alignleft" action={() => run(showText)} />
+                  <Button title="框选识别" systemImage="viewfinder" action={() => run(selectRegion)} />
+                  <Button title={page.edits?.mode === 'hd' && page.edits.textQuads?.length ? '关闭本页文字辅助' : '本页文字辅助高清'}
+                    systemImage="text.magnifyingglass" action={() => run(assistText)} />
+                </Menu> : <Button buttonStyle="plain" frame={frame} action={() => run(showText)}>{textLabel}</Button>}
               </HStack>
             }}</GeometryReader>
           </VStack>
@@ -902,11 +974,18 @@ function Scanner() {
     )
   }
 
+  const shareIcon = <Image foregroundStyle={ink} systemName="square.and.arrow.up" accessibilityLabel="分享 PDF" />
+  const share = () => run(() => exportPDF(store.value, 'share'))
+  const shareControl = reading ? <Button title="取消" tint={ink} action={() => { cancelled.current = true }} /> :
+    hasLineOCR ? <Menu tint={ink} label={shareIcon}>
+      <Button title="图片 PDF" systemImage="photo" action={share} />
+      <Button title="可搜索 PDF" systemImage="doc.text.magnifyingglass" action={() => run(shareSearchable)} />
+    </Menu> : <Button tint={ink} action={share}>{shareIcon}</Button>
   return <NavigationStack tint={ink}>
-    <GeometryReader {...pageSurface()} navigationTitle="scanner" navigationBarTitleDisplayMode="inline"
+    <GeometryReader {...pageSurface()} navigationTitle={reading ? `识别中 ${reading} / ${count}` : assisting ? '处理文字中…' : 'scanner'} navigationBarTitleDisplayMode="inline"
       toolbar={{
         cancellationAction: <Button tint={ink} action={close}><Image foregroundStyle={ink} systemName="xmark" /></Button>,
-        ...(page ? { primaryAction: <Button tint={ink} action={() => run(() => exportPDF(store.value, 'share'))}><Image foregroundStyle={ink} systemName="square.and.arrow.up" /></Button> } : {})
+        ...(page ? { primaryAction: shareControl } : {})
       }} tint={ink}>
       {({ size }: { size: Size }) => <ScrollView ignoresSafeArea={bottomEdge}>
         {content(imageAreaHeight(size.height, count > 1), size.width, size.height)}

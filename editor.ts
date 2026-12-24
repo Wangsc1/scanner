@@ -4,7 +4,8 @@ export const filterTitles: Record<Mode, string> = {
   color: '原图', hd: '智能高清', shadow: '去阴影', erase: '去除手写', bright: '增亮',
   sharp: '增强锐化', save: '省墨', gray: '灰度', ink: '黑白', invert: '反色'
 }
-export type Edits = { crop?: 'auto' | 'manual' | 'checked', points: number[][], turns: number, mode: Mode, strength?: number, strokes?: number[][][], strokeGroups?: number[], manualOnly?: boolean }
+// Unlike strokes, textQuads stay on the decoded original (TL, TR, BR, BL; normalized, y down).
+export type Edits = { crop?: 'auto' | 'manual' | 'checked', points: number[][], turns: number, mode: Mode, strength?: number, strokes?: number[][][], strokeGroups?: number[], manualOnly?: boolean, textQuads?: number[][][] }
 export type Change = Mode | 'rotate'
 
 export function modified(previous: Edits | undefined, change: Change): Edits {
@@ -272,7 +273,7 @@ function verifySeams(src,w,h,frame,bounds){
 }
 // Track long, narrow ink ridges on a low-cost sampling of the rectified page.
 // A grid needs repeated lines in both directions; text and isolated rules are not anchors.
-function tableLines(gray,w,h,vertical){
+function tableLines(gray,w,h,vertical,guard){
  const span=vertical?h:w,depth=vertical?w:h,stride=vertical?1:w;
  const n=Math.min(168,Math.floor(span/4)),step=(span-1)/(n-1),tracks=[],active=[];
  for(let k=0;k<n;k++){
@@ -324,6 +325,7 @@ function tableLines(gray,w,h,vertical){
    let sum=0;for(let i=lo;i<=hi;i++)sum+=values[i];
    smooth[j]=(sum/(hi-lo+1)-center)/(depth-1);
   }
+  if(guard)guard.ruled=true; // Even a single long rule can contradict a text-only shear.
   lines.push({center:center/(depth-1),start,end,smooth});
  }
  lines.sort((a,b)=>a.center-b.center);
@@ -822,10 +824,13 @@ function textSkew(guides,w,h){
  slopes.sort((a,b)=>a-b);
  const slope=slopes[slopes.length>>1];
  if(Math.abs(slope)<.004||Math.abs(slope)>.045||slopes.filter(v=>Math.abs(v-slope)<.006).length<slopes.length*.7)return null;
+ return shearMesh(slope,w,h,false);
+}
+function shearMesh(slope,w,h,lock){
  const N=97,dx=new Float32Array(N*N),dy=new Float32Array(N*N);
  for(let j=0;j<N;j++)for(let i=0;i<N;i++){
   const shift=slope*(i/(N-1)-.5)*w/h;
-  dy[j*N+i]=shift;
+  dy[j*N+i]=lock?flatMargin(shift,0,0,j/(N-1)):shift;
  }
  return {N,dx,dy};
 }
@@ -870,7 +875,78 @@ function keepMesh(mesh,previous,checks,w,h){
  }
  return gain>.12?mesh:previous;
 }
-function tableMesh(src,w,h,mapping,W,H){
+// Invert just the initial perspective transform, then undo the display turn:
+// these rows must be on the same upright plane as the pixel guides, not the final mesh.
+function pageRows(quads,{a,b,d,e,g,t,x0,y0},turns){
+ if(!quads||quads.length<4)return null;
+ const rows=[];
+ for(const quad of quads){
+  const row=quad.map(([x,y])=>{
+   const A=a-g*x,B=b-t*x,D=d-g*y,E=e-t*y,det=A*E-B*D;
+   const u=((x-x0)*E-(y-y0)*B)/det,v=((y-y0)*A-(x-x0)*D)/det;
+   return turns===1?[v,1-u]:turns===2?[1-u,1-v]:turns===3?[1-v,u]:[u,v];
+  });
+  if(row.every(([x,y])=>x>=0&&x<=1&&y>=0&&y<=1))rows.push(row);
+ }
+ return rows.length>=4?rows:null;
+}
+// Quads supply a direction, never a curve. Check it against actual ink in
+// strips, including rows too short or broken for the ordinary baseline tracker.
+function rowSkew(rows,gray,w,h,previous,checks){
+ // The ridge tracker can miss wide dividers. Preserve uninterrupted horizontal edges too.
+ for(let y=3;y<h;y++){
+  let run=0;
+  for(let x=0,k=y*w;x<w;x++,k++){
+   run=Math.abs(gray[k]-gray[k-3*w])>40?run+1:0;
+   if(run>w*.2)return previous;
+  }
+ }
+ const votes=[],samples=[];
+ for(const row of rows){
+  const [[a,b],[c,d],[e,f],[g,t]]=row.map(([u,v])=>[u*(w-1),v*(h-1)]);
+  const left=(a+g)/2,right=(c+e)/2,span=right-left,height=(t+f-b-d)/2;
+  if(height<6||height>h*.09||span<Math.max(w*.22,height*8))continue;
+  const y0=(b+t)/2,slope=((d+f)/2-y0)/span;
+  if(Math.abs(slope)>.06||Math.abs(t-b-f+d)>height*.42)continue;
+  const n=Math.min(32,Math.max(8,Math.floor(span/(height*1.25)))),points=[];
+  for(let i=0;i<n;i++){
+   const x=left+(i+.5)*span/n,y=y0+slope*(x-left);
+   const lo=Math.ceil(x-.5*span/n),hi=Math.ceil(x+.5*span/n);
+   const top=Math.max(0,Math.round(y-height*.8)),bottom=Math.min(h-1,Math.round(y+height*.8));
+   let white=0;
+   for(let v=top;v<=bottom;v++)for(let u=lo;u<hi;u++)white=Math.max(white,gray[v*w+u]);
+   let first=bottom,last=top,total=0;
+   for(let v=top;v<=bottom;v++){
+    let ink=0;
+    for(let u=lo;u<hi;u++)if(gray[v*w+u]<white*.76)ink++;
+    if(ink>=2){first=Math.min(first,v);last=v;total+=ink}
+   }
+   const depth=last-first+1;
+   if(depth>=height*.52&&depth<=height*1.35&&total>height*(hi-lo)*.055)points.push({x,dy:(first+last)/2});
+  }
+  if(points.length<Math.max(6,n*.55)||points[points.length-1].x-points[0].x<span*.62)continue;
+  samples.push({points,grid:true});
+  if(detrend(points)>Math.max(.92,height*.095))continue;
+  const mid=points.reduce((s,p)=>s+p.x,0)/points.length;
+  let xy=0,xx=0;
+  for(const p of points){xy+=(p.x-mid)*p.dy;xx+=(p.x-mid)**2}
+  const measured=xy/xx;
+  if(Math.abs(measured-slope)>Math.min(.008,Math.abs(slope)*.48))continue;
+  votes.push({slope,measured,y:y0+slope*(w*.5-left),height});
+ }
+ if(votes.length<4)return previous;
+ const median=a=>a.sort((x,y)=>x-y)[a.length>>1];
+ const slope=median(votes.map(l=>l.slope));
+ const agreed=votes.filter(l=>Math.abs(l.slope-slope)<.006&&Math.abs(l.measured-slope)<.008).sort((a,b)=>a.y-b.y);
+ if(agreed.length<Math.max(4,samples.length*.72)||agreed[agreed.length-1].y-agreed[0].y<h*.2)return previous;
+ let last=-Infinity,count=0;
+ for(const l of agreed)if(l.y-last>l.height*.85){last=l.y;count++}
+ const tilt=(median(agreed.map(l=>l.slope))+median(agreed.map(l=>l.measured)))*.5;
+ if(count<4||Math.abs(tilt)<.005||Math.abs(tilt)>.045||Math.abs(tilt)*w>h*.06)return previous;
+ const mesh=shearMesh(tilt,w-1,h-1,true);
+ return keepMesh(mesh,previous,checks.concat(samples),w,h);
+}
+function tableMesh(src,w,h,mapping,W,H,quads,rowsOnly){
  if(Math.min(W,H)<300)return null;
  const scale=Math.min(1,1100/Math.max(W,H)),cols=Math.round(W*scale),rows=Math.round(H*scale);
  const plane=new Uint8Array(cols*rows);
@@ -888,13 +964,14 @@ function tableMesh(src,w,h,mapping,W,H){
  // The guide detector and its rejection thresholds must see the same page
  // for every turn. Only rotate the analysis plane and the small displacement grid.
  const turns=edits.turns;
- if(!turns)return fitPage(plane,cols,rows);
+ const text=pageRows(quads,mapping,turns);
+ if(!turns)return fitPage(plane,cols,rows,text,rowsOnly);
  const upright=new Uint8Array(plane.length);
  for(let y=0,k=0;y<rows;y++)for(let x=0;x<cols;x++,k++){
   const i=turns===1?(cols-1-x)*rows+y:turns===2?plane.length-1-k:x*rows+rows-1-y;
   upright[i]=plane[k];
  }
- const mesh=turns===2?fitPage(upright,cols,rows):fitPage(upright,rows,cols);
+ const mesh=turns===2?fitPage(upright,cols,rows,text,rowsOnly):fitPage(upright,rows,cols,text,rowsOnly);
  if(!mesh)return null;
  const {N}=mesh,dx=new Float32Array(N*N),dy=new Float32Array(N*N);
  for(let y=0,k=0;y<N;y++)for(let x=0;x<N;x++,k++){
@@ -905,8 +982,9 @@ function tableMesh(src,w,h,mapping,W,H){
  }
  return {N,dx,dy};
 }
-function fitPage(plane,cols,rows){
- const lines=[tableLines(plane,cols,rows,false),tableLines(plane,cols,rows,true)],checks=[];
+function fitPage(plane,cols,rows,text,rowsOnly){
+ const guard=text?{}:null;
+ const lines=[tableLines(plane,cols,rows,false,guard),tableLines(plane,cols,rows,true,guard)],checks=[];
  for(const vertical of [false,true]){
   const set=lines[+vertical];if(!set)continue;
   const span=vertical?rows:cols,depth=vertical?cols:rows;
@@ -918,6 +996,10 @@ function fitPage(plane,cols,rows){
  }
  const {fragments,lines:guides}=textGuides(plane,cols,rows);
  for(const l of guides)checks.push({vertical:false,points:l.points.map(p=>({x:p.x,dy:p.dy+l.center}))});
+ const fitted=rowsOnly?null:fitGuides(plane,cols,rows,lines,checks,guides,fragments);
+ return text&&!guard.ruled?rowSkew(text,plane,cols,rows,fitted,checks):fitted;
+}
+function fitGuides(plane,cols,rows,lines,checks,guides,fragments){
  const grid=flatGrid(lines,cols,rows)??tableField(lines,cols,rows)??
   (edits.crop==='auto'?textSkew(fragments,cols,rows):null);
  // A fitted grid may extend beyond the image. Keep the rim of a full
@@ -956,10 +1038,58 @@ function strokeSampler(w,h,W,H,overlay){
   bits[i>>3]|=1<<(i&7);return true;
  };
 }
+function sourceQuads(w,h,limit){
+ if(edits.mode!=='hd'||limit<=300||!Array.isArray(edits.textQuads)||!edits.textQuads.length)return null;
+ const result=[];
+ for(const row of edits.textQuads){
+  if(!Array.isArray(row)||row.length!==4||!row.every(p=>Array.isArray(p)&&p.length===2&&p.every(v=>Number.isFinite(v)&&v>=0&&v<=1)))continue;
+  const quad=row.map(([u,v])=>{
+   for(let i=0;i<edits.turns;i++)[u,v]=[1-v,u];
+   return [u*w-.5,v*h-.5];
+  });
+  if(quad.every(([x,y],i)=>{
+   const [u,v]=quad[(i+1)%4],[a,b]=quad[(i+2)%4];
+   const area=(u-x)*(b-y)-(v-y)*(a-x);
+   return area>2&&area<w*h*.25;
+  }))result.push(quad);
+ }
+ return result.length?result:null;
+}
+// Scan-convert on the oriented source. Reuse the image sampler's exact lookup
+// (including edge adjustments and local warps) instead of warping four corners.
+function overlaySampler(w,h,W,H,overlay,quads){
+ const erase=strokeSampler(w,h,W,H,overlay);
+ if(!quads)return erase;
+ const mask=new Uint8Array(Math.ceil(w*h/8));
+ for(const row of quads){
+  const ys=row.map(p=>p[1]),end=Math.max(...ys);
+  for(let y=Math.ceil(Math.min(...ys));y<end;y++){
+   let lo=w,hi=0;
+   for(let i=0;i<4;i++){
+    const [x0,y0]=row[i],[x1,y1]=row[(i+1)%4];
+    if((y0>y)===(y1>y))continue;
+    const x=x0+(x1-x0)*(y-y0)/(y1-y0);
+    lo=Math.min(lo,x);hi=Math.max(hi,x);
+   }
+   for(let k=w*y+Math.ceil(lo),last=w*y+Math.floor(hi);k<=last;k++)mask[k>>3]|=1<<(k&7);
+  }
+ }
+ const text=overlay.text=new Uint8Array(Math.ceil(W*H/8));
+ return (i,x,y)=>{
+  if(erase&&erase(i,x,y))return true;
+  const k=Math.min(h-1,Math.round(y))*w+Math.min(w-1,Math.round(x));
+  if(mask[k>>3]&(1<<(k&7)))text[i>>3]|=1<<(i&7);
+  return false;
+ };
+}
 function geometry(limit,overlay={}){
  const w=source.width,h=source.height,ctx=source.getContext('2d');
  let mapping=straightFrame(w,h);
- const fullSheet=edits.crop==='checked'&&edits.mode==='hd'&&limit>300&&Math.min(w,h)>=300;
+ const quads=sourceQuads(w,h,limit);
+ // A bare full-frame edit normally bypasses geometry. Enable only the
+ // verified row correction in this case, retaining identity as its fallback.
+ const rowsOnly=!mapping&&(!edits.crop||edits.crop==='auto')&&quads?.length>=4;
+ const fullSheet=(edits.crop==='checked'||rowsOnly)&&edits.mode==='hd'&&limit>300&&Math.min(w,h)>=300;
  if(!mapping&&fullSheet)mapping={a:w-1,b:0,d:0,e:h-1,g:0,t:0,x0:0,y0:0,width:w,height:h};
  if(!mapping){
   const k=Math.min(1,limit/Math.max(w,h)),W=Math.max(1,Math.round(w*k)),H=Math.max(1,Math.round(h*k));
@@ -968,7 +1098,7 @@ function geometry(limit,overlay={}){
    const thumb=document.createElement('canvas');thumb.width=W;thumb.height=H;
    input=thumb.getContext('2d');input.drawImage(source,0,0,W,H);
   }
-  const out=input.getImageData(0,0,W,H),cover=strokeSampler(w,h,W,H,overlay);
+  const out=input.getImageData(0,0,W,H),cover=overlaySampler(w,h,W,H,overlay,quads);
   if(cover)for(let y=0,i=0;y<H;y++)for(let x=0;x<W;x++,i++){
    if(cover(i,(x+.5)*w/W-.5,(y+.5)*h/H-.5))out.data.fill(255,4*i,4*i+4);
   }
@@ -980,15 +1110,15 @@ function geometry(limit,overlay={}){
  const src=ctx.getImageData(0,0,w,h).data,out=new ImageData(W,H),dst=out.data;
  const du=1/(W-1),dv=1/(H-1);
  let bounds=[];
- if(edits.crop==='auto'){
+ if(edits.crop==='auto'&&!rowsOnly){
   const edges=[0,1,2,3].map(i=>sheetBoundary(src,w,h,mapping,i,i%2?H:W));
   bounds=verifySeams(src,w,h,mapping,registerEdges(edges));
  }
  const [top,right,bottom,left]=bounds;
- const mesh=edits.crop==='auto'||fullSheet?tableMesh(src,w,h,mapping,W,H):null;
+ const mesh=edits.crop==='auto'||fullSheet?tableMesh(src,w,h,mapping,W,H,quads,rowsOnly):null;
  const x0Shift=uniformOffset(left,W),x1Shift=uniformOffset(right,W);
  const y0Shift=uniformOffset(top,H),y1Shift=uniformOffset(bottom,H);
- const size=mesh?mesh.N:0,cover=strokeSampler(w,h,W,H,overlay);
+ const size=mesh?mesh.N:0,cover=overlaySampler(w,h,W,H,overlay,quads);
  for(let y=0,i=0;y<H;y++){
   const v=y*dv;
   const row=v*(size-1),j=Math.min(size-2,row|0),blend=row-j;
@@ -1019,7 +1149,7 @@ function geometry(limit,overlay={}){
  return out;
 }
 function applyFilter(out,mode,overlay){
- enhance(out.data,out.width,out.height,mode,edits.strength??.65);
+ enhance(out.data,out.width,out.height,mode,edits.strength??.65,overlay.text);
  // The overlay is always white, even under inversion or local color correction.
  const bits=overlay.bits;
  if(bits&&mode!=='color')for(let k=0;k<bits.length;k++){
@@ -1275,12 +1405,12 @@ function sharpen(d,w,h,mono,strength){
  }
 }
 // Use the enhanced density map for structure, not the original paper brightness.
-function cleanPaper(d,w,h,mono){
+function cleanPaper(d,w,h,mono,text){
  if(Math.min(w,h)<300)return;
  for(let k=0,i=0;k<mono.length;k++,i+=4)mono[k]=255-Math.min(d[i],d[i+1],d[i+2]);
  for(let y=1;y<h-1;y++)for(let x=1,k=y*w+1;x<w-1;x++,k++){
   const ink=mono[k];
-  if(!ink||ink>136)continue;
+  if(!ink||ink>136||ink>=64&&text&&(text[k>>3]&(1<<(k&7))))continue;
   const i=4*k;
   if(ink+Math.max(d[i],d[i+1],d[i+2])-255>12)continue;
   const a=k-w,b=k+w;
@@ -1305,8 +1435,8 @@ function cleanPaper(d,w,h,mono){
   d[i]=d[i+1]=d[i+2]=255;
  }
  const axes=ruleRuns(d,w,h,mono);
- clearSpecks(d,w,h,mono);
- cleanGrid(d,w,h,axes,mono);
+ clearSpecks(d,w,h,mono,text);
+ cleanGrid(d,w,h,axes,mono,text);
 }
 // A directional opening: keep uninterrupted runs long enough to be rules.
 // This also separates the grid from the ink used as punctuation anchors.
@@ -1382,7 +1512,7 @@ function printedDots(mask,w,h){
 }
 // Mark substantial strokes first. Neighboring dust grains must not protect
 // each other as if they were letters in a word.
-function clearSpecks(d,w,h,mask){
+function clearSpecks(d,w,h,mask,text){
  const unit=Math.max(.65,Math.min(w,h)/1152),span=Math.ceil(6*unit);
  const queue=new Int32Array(Math.ceil(40*unit*unit)+1);
  let dots=0;
@@ -1411,6 +1541,12 @@ function clearSpecks(d,w,h,mask){
     mask[center]|=Math.min(7,Math.round(Math.sqrt(solid)))<<4;dots++;
    }
   }
+  // Protect small punctuation only in the removal pass. It must not become
+  // a new stroke anchor and rescue neighboring dust outside the line.
+  if(from===2&&!keep&&text&&peak>=85)for(let i=0;i<count;i++){
+   const p=queue[i];
+   if((text[p>>3]&(1<<(p&7)))&&d[4*p+1]<=170){keep=true;break}
+  }
   if(from===2&&!keep){
    const pad=Math.ceil((peak>170?15:7)*unit),dy=Math.ceil(pad*(peak>170 ? .58 : .42));
    let support=0;
@@ -1434,8 +1570,11 @@ function clearSpecks(d,w,h,mask){
 }
 // Use one axis for the whole rule. Only replace observed neutral ink: a blank
 // gap, a colored annotation or a stroke crossing the rule is not a grid pixel.
-function cleanGrid(d,w,h,axes,mask){
+function cleanGrid(d,w,h,axes,mask,text){
  if(axes.some(lines=>lines.length<3))return;
+ function lettering(k){
+  return (text[k>>3]&(1<<(k&7)))&&Math.min(d[4*k],d[4*k+1],d[4*k+2])<248;
+ }
  const unit=Math.max(1,Math.min(w,h)/1050),radius=Math.ceil(6*unit),rules=[[],[]];
  for(const vertical of [false,true]){
   const along=vertical?w:1,across=vertical?1:w,depth=vertical?w:h,flag=vertical?8:4;
@@ -1538,6 +1677,13 @@ function cleanGrid(d,w,h,axes,mask){
     }
     if(safe)for(let n=i;n<next;n++){points[n]=pos;weight[n]=radius*2}
    }
+   // Cut out protected cross sections *after* gap filling. This also lets
+   // the usual end taper blend the repainted rule into the untouched ink.
+   if(text)for(let i=0;i<weight.length;i++){
+    if(!weight[i])continue;
+    const base=(i+lo)*along+mid*across;
+    for(let j=-radius;j<=radius;j++)if(lettering(base+j*across)){weight[i]=0;break}
+   }
    rules[+vertical].push({mid,lo,hi,axis,target,width:weight,center:points});
   }
  }
@@ -1553,7 +1699,7 @@ function cleanGrid(d,w,h,axes,mask){
   let safe=true;
   for(let j=-jointSize;j<=jointSize&&safe;j++)for(let i=-jointSize;i<=jointSize;i++){
    const k=4*((y+j)*w+x+i);
-   if(Math.max(d[k],d[k+1],d[k+2])-Math.min(d[k],d[k+1],d[k+2])>92||
+   if((text&&lettering(k/4))||Math.max(d[k],d[k+1],d[k+2])-Math.min(d[k],d[k+1],d[k+2])>92||
       (Math.min(Math.abs(i),Math.abs(j))>=jointSize-1&&d[k+1]<160)){safe=false;break}
   }
   function arm(line,at,sign,expected){
@@ -1635,7 +1781,7 @@ function cleanGrid(d,w,h,axes,mask){
   }
  }
 }
-function enhance(d,w,h,mode,strength){
+function enhance(d,w,h,mode,strength,text){
  if(mode==='color'||(!strength&&(mode==='shadow'||mode==='bright'||mode==='sharp')))return;
  if(mode==='invert'||mode==='bright'||mode==='gray'){
   const lut=new Uint8ClampedArray(256);
@@ -1702,7 +1848,7 @@ function enhance(d,w,h,mode,strength){
     if(mono[a]<=t)support++;if(mono[bottom]<=t)support++;
     if(mono[a-1]<=t)support++;if(mono[a+1]<=t)support++;
     if(mono[bottom-1]<=t)support++;if(mono[bottom+1]<=t)support++;
-    if(!support||(support===1&&darkness<55)){
+    if((!support||support===1&&darkness<55)&&!(text&&darkness>=46&&(text[k>>3]&(1<<(k&7))))){
      d[i]=d[i+1]=d[i+2]=255;continue;
     }
    }
@@ -1718,7 +1864,7 @@ function enhance(d,w,h,mode,strength){
    d[i]=base+(r-lum)*factor;d[i+1]=base+(g-lum)*factor;d[i+2]=base+(b-lum)*factor;
   }
  }
- if(mode==='hd')cleanPaper(d,w,h,mono);
+ if(mode==='hd')cleanPaper(d,w,h,mono,text);
 }
 `
 
@@ -1754,8 +1900,14 @@ export function closeRenderer() {
 
 export async function renderImages(source: Data, edits: Edits, target: 'full' | 'display' | 'samples' = 'full') {
   const display = target === 'display'
+  // Only HD output uses row data. Keep it in that cache key, not in other filter requests.
+  if (edits.textQuads && (edits.mode !== 'hd' || target === 'samples' || !edits.textQuads.length)) {
+    edits = { ...edits }
+    delete edits.textQuads
+  }
   const key = display ? JSON.stringify(edits) : ''
-  const transformed = !!edits.strokes?.length || (edits.crop === 'checked' && edits.mode === 'hd') || edits.turns !== 0 || edits.points.some(([x, y], i) =>
+  const mayFlatten = edits.mode === 'hd' && (edits.crop === 'checked' || (edits.crop !== 'manual' && (edits.textQuads?.length ?? 0) >= 4))
+  const transformed = !!edits.strokes?.length || mayFlatten || edits.turns !== 0 || edits.points.some(([x, y], i) =>
     Math.abs(x - (i === 1 || i === 2 ? 1 : 0)) > 1e-6 || Math.abs(y - (i >= 2 ? 1 : 0)) > 1e-6)
   if (display && !transformed && edits.mode === 'color') return [source]
   const needsBase = display && edits.mode !== 'color' && transformed

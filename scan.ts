@@ -1,5 +1,5 @@
 import { modified, renderImages, type Edits } from './editor'
-import { imagePDF, writeImagePDF } from './pdf'
+import { imagePDF, writeImagePDF, type PDFLine } from './pdf'
 
 let nextID = 0
 
@@ -104,17 +104,101 @@ export function rotatePage(page: Page): Page {
   return syncText(page, next)
 }
 
-export async function recognize(page: Page): Promise<Page> {
-  let image = picture(page)
-  const turns = displayTurns(page)
-  if (turns) {
-    const rotated = (image as UIImage & { rotated?: (degrees: number) => UIImage | null }).rotated?.(turns * 90)
-    image = rotated ?? decode((await renderImages(page.original, page.edits!))[0])
+export type Region = { x: number, y: number, width: number, height: number }
+type Point = { x: number, y: number }
+type Candidate = {
+  content: string, confidence: number, boundingBox: Region,
+  corners?: { topLeft: Point, topRight: Point, bottomRight: Point, bottomLeft: Point }
+}
+
+// Probe the host, not the iOS version: older Scripting releases accept unknown options silently.
+const vision = (typeof Vision === 'undefined' ? {} : Vision) as {
+  getSupportedTextRecognitionLanguages?: () => string[]
+  getCapabilities?: () => { requests: { text: { defaultRevision: number } } }
+}
+export const hasLineOCR = typeof vision.getSupportedTextRecognitionLanguages === 'function'
+
+function languageOptions() {
+  if (hasLineOCR) {
+    try {
+      const available = vision.getSupportedTextRecognitionLanguages!()
+      const preferred = ['zh-Hans', 'en'].map(code => available.find(id => id === code || id.startsWith(code + '-')))
+        .filter((id): id is string => !!id)
+      const revision = vision.getCapabilities?.().requests.text.defaultRevision ?? 0
+      if (preferred.length || available.length) return {
+        recognitionLanguages: preferred.length ? preferred : [available[0]],
+        ...(revision >= 3 ? { automaticallyDetectsLanguage: true } : {})
+      }
+    } catch { /* Older request revisions still support explicit languages. */ }
   }
-  const result = await Vision.recognizeText(image, {
-    recognitionLevel: 'accurate', recognitionLanguages: ['zh-Hans', 'en'],
-    usesLanguageCorrection: true, minimumTextHeight: 0.008
+  return { recognitionLanguages: ['zh-Hans', 'en'] }
+}
+
+function validBox(box: Region | undefined): box is Region {
+  return !!box && [box.x, box.y, box.width, box.height].every(Number.isFinite) &&
+    box.width > 0 && box.height > 0 && box.x >= 0 && box.y >= 0 &&
+    box.x + box.width <= 1.000001 && box.y + box.height <= 1.000001
+}
+
+// Vision and the editor use opposite vertical origins, both relative to the full upright image.
+function flip(box: Region): Region {
+  return { x: box.x, y: Math.max(0, 1 - box.y - box.height), width: box.width, height: box.height }
+}
+
+async function readImage(image: UIImage, region?: Region) {
+  if (region && (!hasLineOCR || !validBox(region))) throw new Error('无法使用此选区，请更新 Scripting 或重新框选。')
+  const options = {
+    recognitionLevel: 'accurate' as const, ...languageOptions(), usesLanguageCorrection: true,
+    minimumTextHeight: region ? 0 : 0.008, ...(region ? { regionOfInterest: flip(region) } : {})
+  }
+  return await Vision.recognizeText(image, options) as { text: string, candidates?: Candidate[] }
+}
+
+async function displayedImage(page: Page, exact: boolean) {
+  const image = picture(page)
+  const turns = displayTurns(page)
+  if (!turns) return image
+  const rotated = (image as UIImage & { rotated?: (degrees: number) => UIImage | null }).rotated?.(turns * 90)
+  if (rotated) return rotated
+  if (exact) throw new Error('无法读取旋转后的成片，请还原方向后重试。')
+  return decode((await renderImages(page.original, page.edits!))[0])
+}
+
+export async function recognizeRegion(page: Page, region: Region) {
+  const result = await readImage(await displayedImage(page, true), region)
+  // Never substitute the full transcript if the host omitted or ignored the region.
+  const lines = (result.candidates ?? []).filter(line => {
+    if (!validBox(line.boundingBox)) return false
+    const b = flip(line.boundingBox), tolerance = 0.002
+    return b.x >= region.x - tolerance && b.y >= region.y - tolerance &&
+      b.x + b.width <= region.x + region.width + tolerance && b.y + b.height <= region.y + region.height + tolerance
   })
+  const text = lines.map(line => line.content.trim()).filter(Boolean).join('\n')
+  if (!text) throw new Error('选区中没有完整文字，请稍微扩大选区后再试。')
+  return text
+}
+
+export async function textGuides(page: Page) {
+  const result = await readImage(decode(page.original))
+  const quads: number[][][] = []
+  for (const { content, confidence, corners } of result.candidates ?? []) {
+    if (!corners || !content.trim() || !(confidence >= 0.5)) continue
+    const points = [corners.topLeft, corners.topRight, corners.bottomRight, corners.bottomLeft]
+    if (!points.every(p => p && Number.isFinite(p.x) && Number.isFinite(p.y) && p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1)) continue
+    const quad = points.map(p => [p.x, 1 - p.y])
+    if (!quad.every(([x, y], i) => {
+      const [u, v] = quad[(i + 1) % 4], [a, b] = quad[(i + 2) % 4]
+      return (u - x) * (b - y) > (v - y) * (a - x)
+    })) continue
+    quads.push(quad)
+    if (quads.length === 512) break
+  }
+  if (!quads.length) throw new Error('未找到可靠的文字行，图片未更改。可使用普通「智能高清」。')
+  return quads
+}
+
+export async function recognize(page: Page): Promise<Page> {
+  const result = await readImage(await displayedImage(page, false))
   const text = result.text.trim()
   return { ...page, text, staleText: false, previousText: undefined, status: text ? 'ok' : 'empty' }
 }
@@ -197,18 +281,47 @@ export async function copyText(pages: Page[], firstPage = 1, onRecognized?: (pag
   await Pasteboard.setString(parts.filter(Boolean).join('\n\n'))
 }
 
-export async function makePDF(pages: Page[]) {
-  const data = await imagePDF(pages.length, async i => pages[i].result, i => displayTurns(pages[i]))
+type TextLayer = (index: number) => Promise<PDFLine[]>
+
+// Derive the hidden layer from the final image only. A draft can contain erased text.
+export async function searchableLayer(pages: Page[], progress: (page: number) => void, cancelled: () => boolean): Promise<TextLayer | null> {
+  const lines: PDFLine[][] = [], empty: number[] = []
+  for (const [i, page] of pages.entries()) {
+    if (cancelled()) return null
+    progress(i + 1)
+    let result
+    try { result = await readImage(await displayedImage(page, true)) } catch {
+      if (cancelled()) return null
+      throw new Error(`第 ${i + 1} 页识别失败，未导出。请重试或选择「图片 PDF」。`)
+    }
+    if (cancelled()) return null
+    const candidates = (result.candidates ?? []).filter(c => c.content.trim())
+    if ((result.text.trim() && !candidates.length) || candidates.some(c => !validBox(c.boundingBox))) {
+      throw new Error(`第 ${i + 1} 页缺少有效的文字位置，未导出。请更新 Scripting 或选择「图片 PDF」。`)
+    }
+    lines.push(candidates.map(c => ({ text: c.content.trim(), ...flip(c.boundingBox) })))
+    if (!candidates.length) empty.push(i + 1)
+  }
+  if (empty.length === pages.length) throw new Error('没有识别到可搜索的文字，请选择「图片 PDF」。')
+  if (empty.length && !await Dialog.confirm({
+    title: '部分页面没有识别到文字', message: `第 ${empty.join('、')} 页将只保留图片，其他页可搜索。`,
+    confirmLabel: '继续导出', cancelLabel: '取消'
+  })) return null
+  return async i => lines[i]
+}
+
+export async function makePDF(pages: Page[], layer?: TextLayer) {
+  const data = await imagePDF(pages.length, async i => pages[i].result, i => displayTurns(pages[i]), layer)
   if (PDFDocument.fromData(data)?.pageCount !== pages.length) throw new Error('PDF 页数检查失败，未导出。')
   return data
 }
 
-export async function exportPDF(pages: Page[], mode: 'save' | 'share') {
+export async function exportPDF(pages: Page[], mode: 'save' | 'share', layer?: TextLayer) {
   const date = new Date()
   const two = (n: number) => String(n).padStart(2, '0')
   const name = `扫描-${date.getFullYear()}${two(date.getMonth()+1)}${two(date.getDate())}-${two(date.getHours())}${two(date.getMinutes())}${two(date.getSeconds())}.pdf`
   if (mode === 'save') {
-    const data = await makePDF(pages)
+    const data = await makePDF(pages, layer)
     await DocumentPicker.exportFiles({ files: [{ name, data }] })
     return
   }
@@ -222,10 +335,10 @@ export async function exportPDF(pages: Page[], mode: 'save' | 'share') {
         if (first) await FileManager.writeAsData(path, chunk)
         else await FileManager.appendData(path, chunk)
         first = false
-      }, i => displayTurns(pages[i]))
+      }, i => displayTurns(pages[i]), layer)
       if ((await FileManager.stat(path)).size !== expected) throw new Error('分享文件不完整，未导出。')
     } else {
-      await FileManager.writeAsData(path, await makePDF(pages))
+      await FileManager.writeAsData(path, await makePDF(pages, layer))
     }
     if (PDFDocument.fromFilePath(path)?.pageCount !== pages.length) {
       throw new Error('无法生成分享文件，请尝试保存到「文件」。')
