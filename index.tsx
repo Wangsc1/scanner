@@ -719,8 +719,13 @@ function Scanner() {
     setAssisting(true)
     try {
       const edits = modified(page.edits, 'hd')
-      if (edits.textQuads?.length && page.edits?.mode === 'hd') delete edits.textQuads
-      else edits.textQuads = edits.textQuads ?? await textGuides(page)
+      if (edits.textQuads?.length && page.edits?.mode === 'hd') {
+        delete edits.textQuads
+        delete edits.textTurns
+      } else if (!edits.textQuads?.length || edits.textTurns !== edits.turns) {
+        edits.textQuads = await textGuides(page)
+        edits.textTurns = edits.turns
+      }
       await apply(edits)
     } finally { setAssisting(false) }
   }

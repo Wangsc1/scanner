@@ -5,7 +5,7 @@ export const filterTitles: Record<Mode, string> = {
   sharp: '增强锐化', save: '省墨', gray: '灰度', ink: '黑白', invert: '反色'
 }
 // Unlike strokes, textQuads stay on the decoded original (TL, TR, BR, BL; normalized, y down).
-export type Edits = { crop?: 'auto' | 'manual' | 'checked', points: number[][], turns: number, mode: Mode, strength?: number, strokes?: number[][][], strokeGroups?: number[], manualOnly?: boolean, textQuads?: number[][][] }
+export type Edits = { crop?: 'auto' | 'manual' | 'checked', points: number[][], turns: number, mode: Mode, strength?: number, strokes?: number[][][], strokeGroups?: number[], manualOnly?: boolean, textQuads?: number[][][], textTurns?: number }
 export type Change = Mode | 'rotate'
 
 export function modified(previous: Edits | undefined, change: Change): Edits {
@@ -961,9 +961,9 @@ function tableMesh(src,w,h,mapping,W,H,quads,rowsOnly){
    plane[k]=((gray(q)*(1-fx)+gray(q+4)*fx)*(1-fy)+(gray(r)*(1-fx)+gray(r+4)*fx)*fy)>>8;
   }
  }
- // The guide detector and its rejection thresholds must see the same page
- // for every turn. Only rotate the analysis plane and the small displacement grid.
- const turns=edits.turns;
+ // Analyze in the orientation used to read the lines, even after later display turns.
+ const reference=quads?.length>=4?edits.textTurns??0:0;
+ const turns=(edits.turns-reference+4)%4;
  const text=pageRows(quads,mapping,turns);
  if(!turns)return fitPage(plane,cols,rows,text,rowsOnly);
  const upright=new Uint8Array(plane.length);
@@ -1904,6 +1904,7 @@ export async function renderImages(source: Data, edits: Edits, target: 'full' | 
   if (edits.textQuads && (edits.mode !== 'hd' || target === 'samples' || !edits.textQuads.length)) {
     edits = { ...edits }
     delete edits.textQuads
+    delete edits.textTurns
   }
   const key = display ? JSON.stringify(edits) : ''
   const mayFlatten = edits.mode === 'hd' && (edits.crop === 'checked' || (edits.crop !== 'manual' && (edits.textQuads?.length ?? 0) >= 4))

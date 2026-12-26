@@ -1,3 +1,4 @@
+import { ImageRenderer } from 'scripting'
 import { modified, renderImages, type Edits } from './editor'
 import { imagePDF, writeImagePDF, type PDFLine } from './pdf'
 
@@ -145,27 +146,90 @@ function flip(box: Region): Region {
   return { x: box.x, y: Math.max(0, 1 - box.y - box.height), width: box.width, height: box.height }
 }
 
-async function readImage(image: UIImage, region?: Region) {
+async function readImage(image: UIImage, region?: Region, direction?: Direction) {
   if (region && (!hasLineOCR || !validBox(region))) throw new Error('无法使用此选区，请更新 Scripting 或重新框选。')
   const options = {
-    recognitionLevel: 'accurate' as const, ...languageOptions(), usesLanguageCorrection: true,
+    recognitionLevel: 'accurate' as const, ...languageOptions(), ...direction, usesLanguageCorrection: true,
     minimumTextHeight: region ? 0 : 0.008, ...(region ? { regionOfInterest: flip(region) } : {})
   }
   return await Vision.recognizeText(image, options) as { text: string, candidates?: Candidate[] }
 }
 
-async function displayedImage(page: Page, exact: boolean) {
-  const image = picture(page)
-  const turns = displayTurns(page)
-  if (!turns) return image
-  const rotated = (image as UIImage & { rotated?: (degrees: number) => UIImage | null }).rotated?.(turns * 90)
-  if (rotated) return rotated
+type Direction = { orientation: string | number } | { imageOrientation: string | number }
+type Rotatable = UIImage & { rotated?: (degrees: number) => UIImage | null }
+const verified = new Map<number, Promise<Direction | undefined>>()
+
+function canSetDirection() {
+  if (!hasLineOCR || typeof Device === 'undefined') return false
+  const app = Device as typeof Device & { appVersion?: string, appBuildNumber?: string }
+  const [major, minor, patch] = (app.appVersion ?? '').split('.').map(Number)
+  if (major !== 3) return major > 3
+  if (minor !== 3) return minor > 3
+  return patch > 0 || (patch === 0 && parseInt(app.appBuildNumber ?? '', 10) >= 84)
+}
+
+// A successful call is not a capability check: older bridges silently discard unknown keys.
+// Require the upright marker inside the requested ROI, in full-image coordinates.
+async function verifyDirection(turns: number): Promise<Direction | undefined> {
+  const marker = await ImageRenderer.drawToUIImage({ width: 480, height: 300 }, ctx => {
+    ctx.font = 40
+    ctx.fillStyle = 'black'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText('SCAN', 156, 54)
+    ctx.fillText('PAGE', 340, 232)
+  }, { scale: 1, background: 'white', opaque: true }) as Rotatable
+  const sample = marker.rotated?.(360 - turns * 90)
+  if (!sample || sample.imageOrientation !== 'up') return
+  const region = { x: 0.1, y: 0.02, width: 0.45, height: 0.32 }
+  const name = ['up', 'right', 'down', 'left'][turns]
+  const exif = [1, 6, 3, 8][turns]
+  const candidates: Direction[] = [{ orientation: name }, { imageOrientation: name }, { orientation: exif }, { imageOrientation: exif }]
+  for (const candidate of candidates) {
+    try {
+      const result = await readImage(sample, region, candidate)
+      if (result.candidates?.length !== 1) continue
+      const { content, boundingBox: box } = result.candidates[0]
+      if (content.trim().toUpperCase() !== 'SCAN' || !validBox(box)) continue
+      if (Math.abs(box.x + box.width / 2 - 0.325) < 0.065 && Math.abs(box.y + box.height / 2 - 0.82) < 0.065 &&
+          box.width > 0.13 && box.width < 0.35 && box.height < 0.18) return candidate
+    } catch { /* Unsupported representation; never try it on a document. */ }
+  }
+}
+
+async function orientedOCR(image: UIImage, turns: number, region?: Region) {
+  if (!turns) return readImage(image, region)
+  // Do not assume how the host composes an override with non-upright EXIF.
+  if (image.imageOrientation === 'up' && canSetDirection()) {
+    if (!verified.has(turns)) {
+      const check = verifyDirection(turns).catch(() => undefined).then(option => {
+        console.log(`[scanner] OCR ${turns * 90}°：${option ? JSON.stringify(option) : '自检未通过，使用图像旋转'}`)
+        return option
+      })
+      verified.set(turns, check)
+    }
+    const direction = await verified.get(turns)
+    if (direction) {
+      try { return await readImage(image, region, direction) } catch {
+        verified.set(turns, Promise.resolve(undefined))
+        console.log(`[scanner] OCR ${turns * 90}°：方向请求失败，改用图像旋转`)
+      }
+    }
+  }
+  const rotated = (image as Rotatable).rotated?.(turns * 90)
+  if (rotated) return readImage(rotated, region)
+}
+
+async function readPage(page: Page, exact: boolean, region?: Region) {
+  // Filtered images already include the turns baked in when they were rendered.
+  const result = await orientedOCR(picture(page), displayTurns(page), region)
+  if (result) return result
   if (exact) throw new Error('无法读取旋转后的成片，请还原方向后重试。')
-  return decode((await renderImages(page.original, page.edits!))[0])
+  return readImage(decode((await renderImages(page.original, page.edits!))[0]))
 }
 
 export async function recognizeRegion(page: Page, region: Region) {
-  const result = await readImage(await displayedImage(page, true), region)
+  const result = await readPage(page, true, region)
   // Never substitute the full transcript if the host omitted or ignored the region.
   const lines = (result.candidates ?? []).filter(line => {
     if (!validBox(line.boundingBox)) return false
@@ -179,7 +243,10 @@ export async function recognizeRegion(page: Page, region: Region) {
 }
 
 export async function textGuides(page: Page) {
-  const result = await readImage(decode(page.original))
+  const source = decode(page.original)
+  const turns = page.edits?.turns ?? 0
+  const result = await orientedOCR(source, turns)
+  if (!result) throw new Error('无法读取当前方向的原片，图片未更改。')
   const quads: number[][][] = []
   for (const { content, confidence, corners } of result.candidates ?? []) {
     if (!corners || !content.trim() || !(confidence >= 0.5)) continue
@@ -190,7 +257,11 @@ export async function textGuides(page: Page) {
       const [u, v] = quad[(i + 1) % 4], [a, b] = quad[(i + 2) % 4]
       return (u - x) * (b - y) > (v - y) * (a - x)
     })) continue
-    quads.push(quad)
+    // Unlike the ROI and PDF, the enhancement mask is stored on the unturned original.
+    quads.push(quad.map(([x, y]) => {
+      for (let i = 0; i < turns; i++) [x, y] = [y, 1 - x]
+      return [x, y]
+    }))
     if (quads.length === 512) break
   }
   if (!quads.length) throw new Error('未找到可靠的文字行，图片未更改。可使用普通「智能高清」。')
@@ -198,7 +269,7 @@ export async function textGuides(page: Page) {
 }
 
 export async function recognize(page: Page): Promise<Page> {
-  const result = await readImage(await displayedImage(page, false))
+  const result = await readPage(page, false)
   const text = result.text.trim()
   return { ...page, text, staleText: false, previousText: undefined, status: text ? 'ok' : 'empty' }
 }
@@ -290,7 +361,7 @@ export async function searchableLayer(pages: Page[], progress: (page: number) =>
     if (cancelled()) return null
     progress(i + 1)
     let result
-    try { result = await readImage(await displayedImage(page, true)) } catch {
+    try { result = await readPage(page, true) } catch {
       if (cancelled()) return null
       throw new Error(`第 ${i + 1} 页识别失败，未导出。请重试或选择「图片 PDF」。`)
     }
