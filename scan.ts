@@ -1,4 +1,3 @@
-import { ImageRenderer } from 'scripting'
 import { modified, renderImages, type Edits } from './editor'
 import { imagePDF, writeImagePDF, type PDFLine } from './pdf'
 
@@ -146,18 +145,19 @@ function flip(box: Region): Region {
   return { x: box.x, y: Math.max(0, 1 - box.y - box.height), width: box.width, height: box.height }
 }
 
-async function readImage(image: UIImage, region?: Region, direction?: Direction) {
+const orientations = ['up', 'right', 'down', 'left'] as const
+
+async function readImage(image: UIImage, region?: Region, orientation?: typeof orientations[number]) {
   if (region && (!hasLineOCR || !validBox(region))) throw new Error('无法使用此选区，请更新 Scripting 或重新框选。')
   const options = {
-    recognitionLevel: 'accurate' as const, ...languageOptions(), ...direction, usesLanguageCorrection: true,
+    recognitionLevel: 'accurate' as const, ...languageOptions(), usesLanguageCorrection: true,
+    ...(orientation ? { orientation } : {}),
     minimumTextHeight: region ? 0 : 0.008, ...(region ? { regionOfInterest: flip(region) } : {})
   }
   return await Vision.recognizeText(image, options) as { text: string, candidates?: Candidate[] }
 }
 
-type Direction = { orientation: string | number } | { imageOrientation: string | number }
 type Rotatable = UIImage & { rotated?: (degrees: number) => UIImage | null }
-const verified = new Map<number, Promise<Direction | undefined>>()
 
 function canSetDirection() {
   if (!hasLineOCR || typeof Device === 'undefined') return false
@@ -168,53 +168,13 @@ function canSetDirection() {
   return patch > 0 || (patch === 0 && parseInt(app.appBuildNumber ?? '', 10) >= 84)
 }
 
-// A successful call is not a capability check: older bridges silently discard unknown keys.
-// Require the upright marker inside the requested ROI, in full-image coordinates.
-async function verifyDirection(turns: number): Promise<Direction | undefined> {
-  const marker = await ImageRenderer.drawToUIImage({ width: 480, height: 300 }, ctx => {
-    ctx.font = 40
-    ctx.fillStyle = 'black'
-    ctx.textAlign = 'center'
-    ctx.textBaseline = 'middle'
-    ctx.fillText('SCAN', 156, 54)
-    ctx.fillText('PAGE', 340, 232)
-  }, { scale: 1, background: 'white', opaque: true }) as Rotatable
-  const sample = marker.rotated?.(360 - turns * 90)
-  if (!sample || sample.imageOrientation !== 'up') return
-  const region = { x: 0.1, y: 0.02, width: 0.45, height: 0.32 }
-  const name = ['up', 'right', 'down', 'left'][turns]
-  const exif = [1, 6, 3, 8][turns]
-  const candidates: Direction[] = [{ orientation: name }, { imageOrientation: name }, { orientation: exif }, { imageOrientation: exif }]
-  for (const candidate of candidates) {
-    try {
-      const result = await readImage(sample, region, candidate)
-      if (result.candidates?.length !== 1) continue
-      const { content, boundingBox: box } = result.candidates[0]
-      if (content.trim().toUpperCase() !== 'SCAN' || !validBox(box)) continue
-      if (Math.abs(box.x + box.width / 2 - 0.325) < 0.065 && Math.abs(box.y + box.height / 2 - 0.82) < 0.065 &&
-          box.width > 0.13 && box.width < 0.35 && box.height < 0.18) return candidate
-    } catch { /* Unsupported representation; never try it on a document. */ }
-  }
-}
-
 async function orientedOCR(image: UIImage, turns: number, region?: Region) {
   if (!turns) return readImage(image, region)
-  // Do not assume how the host composes an override with non-upright EXIF.
+  // The override describes raw pixels. Let UIImage compose mirrored or non-upright EXIF.
   if (image.imageOrientation === 'up' && canSetDirection()) {
-    if (!verified.has(turns)) {
-      const check = verifyDirection(turns).catch(() => undefined).then(option => {
-        console.log(`[scanner] OCR ${turns * 90}°：${option ? JSON.stringify(option) : '自检未通过，使用图像旋转'}`)
-        return option
-      })
-      verified.set(turns, check)
-    }
-    const direction = await verified.get(turns)
-    if (direction) {
-      try { return await readImage(image, region, direction) } catch {
-        verified.set(turns, Promise.resolve(undefined))
-        console.log(`[scanner] OCR ${turns * 90}°：方向请求失败，改用图像旋转`)
-      }
-    }
+    try {
+      return await readImage(image, region, orientations[turns])
+    } catch { /* Retry this page with physically rotated pixels. */ }
   }
   const rotated = (image as Rotatable).rotated?.(turns * 90)
   if (rotated) return readImage(rotated, region)
